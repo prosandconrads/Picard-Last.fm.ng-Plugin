@@ -1,5 +1,5 @@
-from collections import OrderedDict
 from functools import partial
+import itertools
 import traceback
 
 try:
@@ -18,6 +18,7 @@ except ImportError:
     build_qurl = None
 
 from . import settings
+from .cache import TagCache
 from .helpers.tags import apply_tag_weight, join_tags, strip_feat_artist
 from .mixins import CollectUnusedMixin, DebugMixin
 from .settings import translate_tag
@@ -27,12 +28,21 @@ try:
 except AttributeError:
     PREFER_CACHE = QtNetwork.QNetworkRequest.PreferCache
 
-# Bounded LRU cache mapping canonical request key -> list of (tag, score) tuples
+# Two-tier cache (in-memory LRU + optional persistent SQLite disk cache)
 MAX_CACHE_SIZE = 10000
-CACHE = OrderedDict()
+TAG_CACHE = TagCache(
+    max_size=MAX_CACHE_SIZE,
+    disk_enabled=settings.CACHE_ENABLED,
+    ttl_days=settings.CACHE_TTL_DAYS,
+)
+# Alias to the in-memory OrderedDict for backward compatibility
+CACHE = TAG_CACHE.memory
 
 # In-flight requests mapping canonical request key -> list of waiter callbacks
 PENDING = {}
+
+# Monotonic sequence for Picard 3 album task IDs
+_TASK_SEQ = itertools.count(1)
 
 # Last.fm API error codes representing permanent "not found" / invalid resource
 _PERMANENT_NOT_FOUND_ERRORS = {6, '6'}
@@ -43,6 +53,16 @@ _REQUIRED_PARAMS = {
     'track.gettoptags': ('artist', 'track'),
     'album.gettoptags': ('artist', 'album'),
 }
+
+
+def _sync_cache_settings():
+    TAG_CACHE.configure(
+        disk_enabled=settings.CACHE_ENABLED,
+        ttl_days=settings.CACHE_TTL_DAYS,
+    )
+
+
+settings.register_reload_listener(_sync_cache_settings)
 
 
 def make_cache_key(params):
@@ -57,17 +77,13 @@ def make_cache_key(params):
 
 
 def _cache_get(key):
-    if key in CACHE:
-        CACHE.move_to_end(key)
-        return CACHE[key]
-    return None
+    TAG_CACHE.max_size = MAX_CACHE_SIZE
+    return TAG_CACHE.get(key)
 
 
 def _cache_set(key, value):
-    CACHE[key] = value
-    CACHE.move_to_end(key)
-    while len(CACHE) > MAX_CACHE_SIZE:
-        CACHE.popitem(last=False)
+    TAG_CACHE.max_size = MAX_CACHE_SIZE
+    TAG_CACHE.set(key, value)
 
 
 def _build_api_url():
@@ -96,6 +112,29 @@ def _format_error_data(data):
     return data
 
 
+def _get_existing_values(metadata, metatag):
+    if hasattr(metadata, 'getall'):
+        return [v for v in metadata.getall(metatag) if v]
+    existing = metadata.get(metatag)
+    if not existing:
+        return []
+    if isinstance(existing, list):
+        return [v for v in existing if v]
+    return [existing]
+
+
+def _merge_unique_values(existing, new_values):
+    merged = []
+    seen = set()
+    for item in itertools.chain(existing, new_values):
+        cleaned = str(item).strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen:
+            seen.add(key)
+            merged.append(cleaned)
+    return merged
+
+
 def parse_toptags_response(data, response, error, cache_key=None):
     """
     Parse a Last.fm gettoptags response (JSON dict or Picard XmlNode).
@@ -108,7 +147,7 @@ def parse_toptags_response(data, response, error, cache_key=None):
         log.warning('error response (%s): %s', error, _format_error_data(data))
         return [], False
 
-    score_threshold = 1
+    score_threshold = settings.MIN_SCORE
 
     if isinstance(data, dict):
         if 'error' in data:
@@ -222,6 +261,54 @@ class TaggerBase(DebugMixin, QtCore.QObject):
                 track_to_metadata(track_node, track)
                 track._customize_metadata()  # noqa
 
+    def _assign_metadata(self, category, metatag, value):
+        mode = category.mode
+        fallback = category.default_unknown
+        existing = _get_existing_values(self.metadata, metatag)
+
+        if mode == 'fill_empty':
+            if existing:
+                log.info('%s: keeping existing %s = %s', category, metatag, existing)
+                return
+            final = value or fallback
+            if not final:
+                log.info('%s: leaving %s unset (no tags)', category, metatag)
+                return
+            self.metadata[metatag] = final
+            log.info('%s: saving: %s = %s', category, metatag, self.metadata[metatag])
+            return
+
+        if mode == 'append' and existing:
+            if not value:
+                log.info(
+                    '%s: keeping existing %s = %s (no new tags)',
+                    category, metatag, existing,
+                )
+                return
+            sep = category.separator
+            if sep is None:
+                new_items = value if isinstance(value, list) else [value]
+                merged = _merge_unique_values(existing, new_items)
+                self.metadata[metatag] = merged
+            else:
+                existing_items = []
+                for entry in existing:
+                    existing_items.extend(str(entry).split(sep))
+                new_items = (
+                    value if isinstance(value, list) else str(value).split(sep)
+                )
+                merged = _merge_unique_values(existing_items, new_items)
+                self.metadata[metatag] = sep.join(merged)
+            log.info('%s: appending: %s = %s', category, metatag, self.metadata[metatag])
+            return
+
+        final = value or fallback
+        if not final:
+            log.info('%s: leaving %s unset (no tags)', category, metatag)
+            return
+        self.metadata[metatag] = final
+        log.info('%s: saving: %s = %s', category, metatag, self.metadata[metatag])
+
     def filter_and_set_metadata(self, scope, all_tags):
         """
         Processing of a merged toptag list:
@@ -288,8 +375,7 @@ class TaggerBase(DebugMixin, QtCore.QObject):
                     sort=category.sort,
                     apply_titlecase=category.titlecase
                 )
-                self.metadata[metatag] = value or settings.DEFAULT_UNKNOWN
-                log.info('%s: saving: %s = %s', category, metatag, self.metadata[metatag])
+                self._assign_metadata(category, metatag, value)
 
     def process_album_tags(self):
         """
@@ -343,8 +429,11 @@ class TaggerBase(DebugMixin, QtCore.QObject):
 
 
 class LastFmMixin:
-    def __init__(self, album, metadata, release_node, load_tracks=False):
+    def __init__(self, album, metadata, release_node, load_tracks=False, api=None):
         super().__init__(album, metadata, release_node, load_tracks=load_tracks)
+
+        # Optional Picard 3 PluginApi instance (None on Picard 2.x)
+        self.api = api
 
         # plugin internal requests counter, similar to the one in album
         # this is necessary to perform tasks before finalizing.
@@ -358,7 +447,29 @@ class LastFmMixin:
         # list of functions that are called before finalizing the album data
         self.before_finalize = []
 
+    def _use_v3_tasks(self):
+        return (
+            self.api is not None
+            and hasattr(self.api, 'add_album_task')
+            and hasattr(self.api, 'complete_album_task')
+        )
+
+    def _begin_request(self):
+        self.requests += 1
+        if self._use_v3_tasks():
+            task_id = f'lastfmng_{id(self)}_{next(_TASK_SEQ)}'
+            self.api.add_album_task(
+                self.album,
+                task_id,
+                'Fetching Last.fm tags',
+            )
+            return task_id
+        self.album._requests += 1  # noqa
+        return None
+
     def _get_webservice(self):
+        if self.api is not None and hasattr(self.api, 'web_service'):
+            return self.api.web_service
         tagger = getattr(self.album, 'tagger', None)
         if tagger is not None and hasattr(tagger, 'webservice'):
             return tagger.webservice
@@ -373,9 +484,8 @@ class LastFmMixin:
         Schedule a cached or empty result on the Qt event loop so request
         counting and album finalization behave identically to network requests.
         """
-        self.album._requests += 1  # noqa
-        self.requests += 1
-        callback = self.finished(partial(self._apply_toptags, tagtype, tags))
+        task_id = self._begin_request()
+        callback = self.finished(partial(self._apply_toptags, tagtype, tags), task_id)
         QtCore.QTimer.singleShot(0, callback)
 
     def dispatch(self, tagtype, params):
@@ -397,9 +507,8 @@ class LastFmMixin:
             self._schedule_local_result(tagtype, cached)
             return
 
-        self.album._requests += 1  # noqa
-        self.requests += 1
-        waiter = self.finished(partial(self._apply_toptags, tagtype))
+        task_id = self._begin_request()
+        waiter = self.finished(partial(self._apply_toptags, tagtype), task_id)
 
         if cache_key in PENDING:
             log.debug('pending %s', cache_key)
@@ -413,7 +522,8 @@ class LastFmMixin:
     def _send_request(self, cache_key, params):
         """
         Queue an HTTP GET request through Picard's WebService.
-        Supports both modern `get_url` (Picard 2.9+) and legacy `get` (Picard 2.0-2.8).
+        Supports Picard 3 (`api.web_service.get_url`), Picard 2.9+ (`get_url` +
+        `build_qurl`), and legacy Picard 2.0-2.8 (`get`).
         """
         ws = self._get_webservice()
         if ws is None:
@@ -498,12 +608,11 @@ class LastFmMixin:
                     # counters; continue notifying remaining waiters.
                     pass
 
-    def finish_request(self):
+    def finish_request(self, task_id=None):
         """
         Called at the end of a request handler. Decrements pending request counters
         and triggers `before_finalize` and album finalization when complete.
         """
-        self.album._requests -= 1  # noqa
         self.requests -= 1
 
         if self.requests == 0:
@@ -511,12 +620,18 @@ class LastFmMixin:
             for func in self.before_finalize:
                 func()
 
+        if self._use_v3_tasks():
+            if task_id is not None:
+                self.api.complete_album_task(self.album, task_id)
+            return
+
+        self.album._requests -= 1  # noqa
         if self.album._requests == 0:  # noqa
             # this was the last request in general, finalize metadata
             log.info('FIN')
             self.album._finalize_loading(None)  # noqa
 
-    def finished(self, func):
+    def finished(self, func, task_id=None):
         """
         Decorator for wrapping a request handler function for tail call of
         `finish_request()`.
@@ -531,7 +646,7 @@ class LastFmMixin:
                 )
                 raise
             finally:
-                self.finish_request()
+                self.finish_request(task_id)
 
         return decorate
 

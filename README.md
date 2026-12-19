@@ -19,13 +19,16 @@ They were invaluable as a starting point.
 
 ### Features
 
- - Last.fm API v2.0 support
- - uses both Picard API calls for per-album and per-track last.fm-tags
- - special "albumgrouping" and "albumgenre" variables for consistent
-   per-album tagging and naming
- - comprehensive, ini-file based configuration
- - save tags as multiple tags or combined to a string
- - ignore featured artists when looking up last.fm-tags
+ - Last.fm API v2.0 support (JSON with XML fallback)
+ - Supports MusicBrainz Picard 2.x (2.0–2.13) and Picard 3.0 (Plugin API v3 via `MANIFEST.toml`)
+ - Uses both Picard API calls for per-album and per-track Last.fm tags
+ - Special `albumgrouping` and `albumgenre` variables for consistent per-album tagging and naming
+ - Picard Options page (**Options → Plugins → Last.fm.ng**) with live config reload, plus comprehensive INI-file configuration
+ - Per-category tag writing modes (`replace`, `append`, `fill_empty`) and per-category `default_unknown` (leave empty to keep metatags unset)
+ - Configurable album/track weights, minimum tag score, wildcard searchlist matching (`*`/`?`), global/per-category tag exclusions, and custom user-defined `[category-*]` sections
+ - Persistent SQLite disk cache with configurable TTL to speed up re-tagging
+ - Save tags as multiple tags or combined into a string
+ - Ignore featured artists when looking up Last.fm tags
 
 Please see the "How it works" section for a better understanding on what
 the plugin does.
@@ -79,15 +82,23 @@ Sorry for the inconvenience.
 
 ## Configuration
 
-The plugin does not provide a configuration dialog, but is easy to configure
-using ini-files.
+Common settings (API key, featured artist handling, fallback string, minimum
+tag score, existing-tag mode, disk cache, enabled categories, and live config
+reload) can be adjusted directly in Picard under
+**Options → Plugins → Last.fm.ng**.
 
-The provided ``defaults.ini`` contains all available settings.
+For full customization, the plugin uses INI files. The provided ``defaults.ini``
+contains all available settings (including `[weights]`, `[category-*]`,
+`[searchlist]`, and `[translations]`).
 
 To customize settings create a new empty file called ``config.ini`` with only
 the settings you want to change. There is no need to copy the defaults!
 If a ``config.ini`` file is found, it will be loaded after ``defaults.ini``
 overwriting the default settings with yours.
+
+You can also add custom categories by defining a new `[category-<name>]`
+section together with a matching entry in `[searchlist]` (or a `regexp` option).
+Searchlists and `exclude` lists support `*` and `?` wildcards.
 
 **Make sure you save the files in UTF-8 encoding!**
 
@@ -286,8 +297,8 @@ Weight parameters are the multipliers applied to the last.fm-tag's score.
     If you know a better example for an "album with unusual guest star" let
     me know ;)
 
-The weight parameters are not exposed in the configuration files.
-If you _really_ want to play with those, see settings.py.
+The weight parameters can be customized in the `[weights]` section of
+`config.ini` (see `defaults.ini` for the default values).
 
 
 ### Step 4

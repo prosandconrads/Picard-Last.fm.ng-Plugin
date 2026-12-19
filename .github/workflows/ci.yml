@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Byte-compile check (strict warnings)
+        run: python -W error -m compileall -q lastfmng test
+
+      - name: Validate Picard 3 MANIFEST.toml
+        if: matrix.python-version != '3.9' && matrix.python-version != '3.10'
+        run: |
+          python -c "import tomllib, pathlib; data = tomllib.loads(pathlib.Path('lastfmng/MANIFEST.toml').read_text(encoding='utf-8')); assert data['name'] == 'Last.fm.ng' and '3.0' in data['api']"
+
+      - name: Run unit tests
+        run: python -W error -m unittest discover -s test -v

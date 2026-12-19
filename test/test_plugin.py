@@ -3,10 +3,16 @@ import io
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 
 
 def _install_picard_and_qt_stubs():
@@ -163,8 +169,9 @@ from PyQt5 import QtCore  # noqa: E402
 from picard.metadata import Metadata  # noqa: E402
 
 import lastfmng  # noqa: E402
-from lastfmng import plugin, settings  # noqa: E402
+from lastfmng import options, plugin, settings  # noqa: E402
 from lastfmng.bin import readtags  # noqa: E402
+from lastfmng.cache import TagCache  # noqa: E402
 from lastfmng.helpers.experimental import SearchTree  # noqa: E402
 from lastfmng.helpers.searchlists import (  # noqa: E402
     ListSearchlist,
@@ -233,6 +240,19 @@ class TestSearchlists(unittest.TestCase):
         self.assertNotIn('pop', sl)
         self.assertNotIn(' pop ', sl)
         self.assertIn('ListSearchlist', repr(sl))
+
+    def test_list_searchlist_wildcards(self):
+        sl = ListSearchlist(
+            include=['*metal', 'post-*', '?0s', 'rock'],
+            exclude=['*live*', 'nu-metal'],
+        )
+        self.assertIn('doom metal', sl)
+        self.assertIn('post-rock', sl)
+        self.assertIn('80s', sl)
+        self.assertIn('rock', sl)
+        self.assertNotIn('nu-metal', sl)
+        self.assertNotIn('live metal', sl)
+        self.assertNotIn('jazz', sl)
 
     def test_string_searchlist(self):
         sl1 = StringSearchlist('pop, rock, dark\nambient, jazz,')
@@ -305,6 +325,20 @@ class TestDefaultsIniIntegrity(unittest.TestCase):
             self.assertIn(city, by_name['city'])
         for grp in ('psychedelic', 'bebop', 'rhythmic soul', 'thrash metal'):
             self.assertIn(grp, by_name['grouping'])
+        for modern in ('shoegaze', 'synthwave', 'vaporwave', 'k-pop', 'math rock', 'city pop', 'edm'):
+            self.assertIn(modern, by_name['genre'])
+        # Country adjective translations normalize to canonical country names
+        for adj, country in (
+            ('icelandic', 'iceland'),
+            ('french', 'france'),
+            ('deutsch', 'germany'),
+            ('swedish', 'sweden'),
+            ('american', 'usa'),
+            ('british', 'uk'),
+        ):
+            translated = settings.translate_tag(adj)
+            self.assertEqual(translated, country)
+            self.assertIn(translated, by_name['country'])
 
 
 class TestTagHelpers(unittest.TestCase):
@@ -315,14 +349,17 @@ class TestTagHelpers(unittest.TestCase):
         self.assertIsInstance(settings.ABBREVIATIONS, set)
         self.assertIn('USA', settings.ABBREVIATIONS)
         self.assertIn('R&B', settings.ABBREVIATIONS)
+        self.assertIn('EDM', settings.ABBREVIATIONS)
         # Single letters must NOT match as substrings of 'USA, UK'
         self.assertIsNone(abbreviations('a'))
         self.assertIsNone(abbreviations('s'))
         self.assertEqual(abbreviations('usa'), 'USA')
         self.assertEqual(abbreviations('r&b'), 'R&B')
+        self.assertEqual(abbreviations('edm'), 'EDM')
 
         self.assertEqual(titlecase('r&b', callback=abbreviations), 'R&B')
         self.assertEqual(titlecase('idm', callback=abbreviations), 'IDM')
+        self.assertEqual(titlecase('edm', callback=abbreviations), 'EDM')
         self.assertEqual(titlecase('native us', callback=abbreviations), 'Native US')
         self.assertEqual(titlecase('rock a billy', callback=abbreviations), 'Rock a Billy')
 
@@ -532,6 +569,8 @@ class TestResponseParsing(unittest.TestCase):
 
 class TestPluginWorkflowAndCaching(unittest.TestCase):
     def setUp(self):
+        self._orig_disk_enabled = plugin.TAG_CACHE.disk_enabled
+        plugin.TAG_CACHE.configure(disk_enabled=False)
         plugin.CACHE.clear()
         plugin.PENDING.clear()
         QtCore.QTimer.clear()
@@ -539,6 +578,7 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
     def tearDown(self):
         plugin.CACHE.clear()
         plugin.PENDING.clear()
+        plugin.TAG_CACHE.configure(disk_enabled=self._orig_disk_enabled)
         QtCore.QTimer.clear()
 
     def _make_release_node(self):
@@ -683,8 +723,103 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
             tagger2.filter_and_set_metadata(
                 'track', [('rock', 100), ('metal', 90), ('indie rock', 80)]
             )
-            self.assertEqual(meta2['grouping'], 'Rock')
-            self.assertEqual(meta2.getall('genre'), ['Rock', 'Metal', 'Indie Rock'])
+        self.assertEqual(meta2['grouping'], 'Rock')
+        self.assertEqual(meta2.getall('genre'), ['Rock', 'Metal', 'Indie Rock'])
+
+    def test_tag_modes_and_per_category_default_unknown(self):
+        ws = _FakeWebService(use_get_url=True)
+        album = _FakeAlbum(ws)
+
+        class _CustomCat(settings.Category):
+            def __init__(self, name, searchlist, mode='replace', fallback='Unknown', sep=None):
+                super().__init__(name, searchlist)
+                self._mode = mode
+                self._fallback = fallback
+                self._sep = sep
+
+            @property
+            def mode(self):
+                return self._mode
+
+            @property
+            def default_unknown(self):
+                return self._fallback
+
+            @property
+            def separator(self):
+                return self._sep
+
+            @property
+            def limit(self):
+                return 4
+
+            def get_metatag(self, scope):
+                return self.name
+
+        # 1. Empty fallback leaves unmatched metatag unset
+        cat_blank = _CustomCat('mood', ListSearchlist(['happy']), mode='replace', fallback='')
+        meta = Metadata()
+        with mock.patch.object(settings, 'CATEGORIES', [cat_blank]):
+            plugin.LastFMTagger(album, meta, None).filter_and_set_metadata('track', [('rock', 100)])
+        self.assertNotIn('mood', meta)
+
+        # 2. fill_empty preserves existing tag and fills when missing
+        cat_fill = _CustomCat('genre', ListSearchlist(['rock', 'jazz']), mode='fill_empty', fallback='')
+        meta_existing = Metadata({'genre': ['Classical']})
+        with mock.patch.object(settings, 'CATEGORIES', [cat_fill]):
+            plugin.LastFMTagger(album, meta_existing, None).filter_and_set_metadata(
+                'track', [('rock', 100)]
+            )
+        self.assertEqual(meta_existing.getall('genre'), ['Classical'])
+
+        meta_empty = Metadata()
+        with mock.patch.object(settings, 'CATEGORIES', [cat_fill]):
+            plugin.LastFMTagger(album, meta_empty, None).filter_and_set_metadata(
+                'track', [('rock', 100)]
+            )
+        self.assertEqual(meta_empty.getall('genre'), ['Rock'])
+
+        # 3. append merges and deduplicates case-insensitively (list & string separator)
+        cat_append_list = _CustomCat(
+            'genre', ListSearchlist(['rock', 'indie']), mode='append', fallback='Unknown', sep=None
+        )
+        meta_app = Metadata({'genre': ['Rock', 'Electronic']})
+        with mock.patch.object(settings, 'CATEGORIES', [cat_append_list]):
+            plugin.LastFMTagger(album, meta_app, None).filter_and_set_metadata(
+                'track', [('rock', 100), ('indie', 80)]
+            )
+        self.assertEqual(meta_app.getall('genre'), ['Rock', 'Electronic', 'Indie'])
+
+        # append preserves existing when Last.fm returns no matches (does not append fallback)
+        meta_app2 = Metadata({'genre': ['Electronic']})
+        with mock.patch.object(settings, 'CATEGORIES', [cat_append_list]):
+            plugin.LastFMTagger(album, meta_app2, None).filter_and_set_metadata('track', [])
+        self.assertEqual(meta_app2.getall('genre'), ['Electronic'])
+
+        # append with string separator
+        cat_append_str = _CustomCat(
+            'grouping', ListSearchlist(['rock', 'punk']), mode='append', fallback='', sep=', '
+        )
+        meta_str = Metadata({'grouping': 'Rock, Folk'})
+        with mock.patch.object(settings, 'CATEGORIES', [cat_append_str]):
+            plugin.LastFMTagger(album, meta_str, None).filter_and_set_metadata(
+                'track', [('rock', 100), ('punk', 90)]
+            )
+        self.assertEqual(meta_str['grouping'], 'Rock, Folk, Punk')
+
+    def test_min_score_filters_low_score_tags(self):
+        data = {
+            'toptags': {
+                'tag': [
+                    {'name': 'rock', 'count': 80},
+                    {'name': 'pop', 'count': 10},
+                ]
+            }
+        }
+        with mock.patch.object(settings, 'MIN_SCORE', 25):
+            tags, should_cache = plugin.parse_toptags_response(data, None, 0)
+        self.assertTrue(should_cache)
+        self.assertEqual(tags, [('rock', 80)])
 
     def test_cache_lru_eviction(self):
         with mock.patch.object(plugin, 'MAX_CACHE_SIZE', 2):
@@ -706,6 +841,190 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
         self.assertEqual(t.tracks, [])
         a = plugin.LastFMTagger(album, meta, release, load_tracks=True)
         self.assertEqual(len(a.tracks), 2)
+
+
+class TestCustomConfigAndReload(unittest.TestCase):
+    def tearDown(self):
+        settings.reload_config()
+
+    def test_custom_weights_exclusions_and_custom_category(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_ini = os.path.join(tmpdir, 'custom.ini')
+            with open(custom_ini, 'w', encoding='utf-8') as fh:
+                fh.write(
+                    '[global]\n'
+                    'min_score = 15\n'
+                    'exclude = *live*, badtag\n'
+                    '[weights]\n'
+                    'album = 20\n'
+                    'album_artists = 50\n'
+                    'album_tracks = 30\n'
+                    'track_artist = 3\n'
+                    'track = 7\n'
+                    '[category-instrument]\n'
+                    'enabled = True\n'
+                    'limit = 2\n'
+                    'metatag_track = instrument\n'
+                    'metatag_album = albuminstrument\n'
+                    'default_unknown =\n'
+                    '[searchlist]\n'
+                    'instrument = piano, *guitar*, synth\n'
+                )
+
+            settings.reload_config(['defaults.ini', custom_ini])
+            self.assertEqual(settings.MIN_SCORE, 15)
+            self.assertEqual(settings.CONFIG['album']['weight']['album'], 20)
+            self.assertEqual(settings.CONFIG['track']['weight']['artist'], 3)
+
+            by_name = {c.name: c for c in settings.CATEGORIES}
+            self.assertIn('instrument', by_name)
+            inst_cat = by_name['instrument']
+            self.assertEqual(inst_cat.default_unknown, '')
+            self.assertIn('electric guitar', inst_cat.searchlist)
+            self.assertNotIn('live guitar', inst_cat.searchlist)
+
+    def test_save_user_config_and_options_helpers(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, 'config.ini')
+            updates = options.build_config_updates(
+                lastfm_key='mykey1234',
+                ignore_feat_artists=True,
+                soundtrack_is_no_genre=False,
+                default_unknown='',
+                min_score=10,
+                default_mode='append',
+                cache_enabled=True,
+                cache_ttl_days=30,
+                category_states={'grouping': True, 'year': False},
+            )
+            settings.save_user_config(updates, path=cfg_path)
+            loaded = settings.load_config_file(cfg_path)
+            self.assertEqual(loaded.get('global', 'lastfm_key'), 'mykey1234')
+            self.assertTrue(loaded.getboolean('global', 'ignore_feat_artists'))
+            self.assertEqual(loaded.get('global', 'default_unknown'), '')
+            self.assertEqual(loaded.getint('global', 'min_score'), 10)
+            self.assertEqual(loaded.get('category-defaults', 'mode'), 'append')
+            self.assertEqual(loaded.getint('global', 'cache_ttl_days'), 30)
+            self.assertFalse(loaded.getboolean('category-year', 'enabled'))
+
+            with mock.patch.object(settings, 'get_user_config_path', return_value=os.path.join(tmpdir, 'new.ini')):
+                created = options.ensure_user_config_file()
+                self.assertTrue(os.path.exists(created))
+
+
+class TestPersistentTagCache(unittest.TestCase):
+    def test_disk_persistence_ttl_prune_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, 'cache.db')
+            key = (('artist', 'daft punk'), ('method', 'artist.gettoptags'))
+
+            cache1 = TagCache(max_size=10, db_path=db_path, disk_enabled=True, ttl_days=7)
+            cache1.set(key, [('electronic', 100), ('house', 80)])
+            self.assertEqual(cache1.stats(), (1, 1))
+
+            # Cold instance loads from SQLite disk cache
+            cache2 = TagCache(max_size=10, db_path=db_path, disk_enabled=True, ttl_days=7)
+            self.assertEqual(cache2.get(key), [('electronic', 100), ('house', 80)])
+            self.assertEqual(cache2.stats(), (1, 1))
+
+            # Expired entry returns None and is purged
+            cache3 = TagCache(max_size=10, db_path=db_path, disk_enabled=True, ttl_days=1)
+            with mock.patch('lastfmng.cache.time.time', return_value=time.time() + 2 * 86400):
+                self.assertIsNone(cache3.get(key))
+            self.assertEqual(cache3.stats(), (0, 0))
+
+            # Re-populate, prune_expired, and clear
+            cache3.set(key, [('electronic', 100)])
+            with mock.patch('lastfmng.cache.time.time', return_value=time.time() + 2 * 86400):
+                removed = cache3.prune_expired()
+            self.assertEqual(removed, 1)
+
+            cache3.set(key, [('electronic', 100)])
+            cache3.clear(clear_disk=True)
+            self.assertEqual(cache3.stats(), (0, 0))
+
+
+class TestPicardV3Support(unittest.TestCase):
+    def setUp(self):
+        self._orig_disk_enabled = plugin.TAG_CACHE.disk_enabled
+        plugin.TAG_CACHE.configure(disk_enabled=False)
+        plugin.CACHE.clear()
+        plugin.PENDING.clear()
+        QtCore.QTimer.clear()
+
+    def tearDown(self):
+        plugin.CACHE.clear()
+        plugin.PENDING.clear()
+        plugin.TAG_CACHE.configure(disk_enabled=self._orig_disk_enabled)
+        QtCore.QTimer.clear()
+
+    def test_manifest_toml_is_valid(self):
+        if tomllib is None:
+            self.skipTest('tomllib requires Python 3.11+')
+        manifest_path = os.path.join(os.path.dirname(lastfmng.__file__), 'MANIFEST.toml')
+        with open(manifest_path, 'rb') as fh:
+            manifest = tomllib.load(fh)
+        self.assertEqual(manifest['name'], 'Last.fm.ng')
+        self.assertIn('3.0', manifest['api'])
+        self.assertTrue(manifest['uuid'])
+        self.assertTrue(manifest['authors'])
+        self.assertEqual(manifest['version'], lastfmng.PLUGIN_VERSION)
+
+    def test_enable_and_v3_album_task_lifecycle(self):
+        ws = _FakeWebService(use_get_url=True)
+
+        class _FakeV3Api:
+            def __init__(self):
+                self.web_service = ws
+                self.track_processors = []
+                self.album_processors = []
+                self.script_functions = []
+                self.active_tasks = set()
+                self.completed_tasks = set()
+
+            def register_track_metadata_processor(self, fn):
+                self.track_processors.append(fn)
+
+            def register_album_metadata_processor(self, fn):
+                self.album_processors.append(fn)
+
+            def register_script_function(self, fn, name=None):
+                self.script_functions.append((fn, name))
+
+            def add_album_task(self, album, task_id, description):
+                self.active_tasks.add(task_id)
+
+            def complete_album_task(self, album, task_id):
+                self.active_tasks.discard(task_id)
+                self.completed_tasks.add(task_id)
+
+        api = _FakeV3Api()
+        lastfmng.enable(api)
+        self.assertEqual(len(api.track_processors), 1)
+        self.assertEqual(len(api.album_processors), 1)
+        self.assertEqual(api.script_functions[0][1], 'set2')
+
+        meta = Metadata({'title': 'Around the World', 'artist': 'Daft Punk', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        api.track_processors[0](api, album, meta, {}, None)
+
+        # V3 uses add_album_task instead of mutating album._requests
+        self.assertEqual(album._requests, 0)
+        self.assertEqual(len(api.active_tasks), 2)
+        self.assertEqual(len(ws.calls), 2)
+
+        for _, kwargs in ws.calls:
+            kwargs['handler'](
+                {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'house', 'count': 80}]}},
+                None,
+                0,
+            )
+
+        self.assertEqual(len(api.active_tasks), 0)
+        self.assertEqual(len(api.completed_tasks), 2)
+        self.assertEqual(meta['grouping'], 'Electronic')
+        self.assertIn('House', meta.getall('genre'))
+        self.assertIsNone(lastfmng.disable(api))
 
 
 class TestMixinsAndReadtags(unittest.TestCase):

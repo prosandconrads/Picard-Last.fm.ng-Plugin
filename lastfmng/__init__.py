@@ -59,9 +59,12 @@ In addition the special characters `*|:"<>?` are replaced by `~` in the whole
 string.
 """
 from picard import log
-from picard.metadata import register_album_metadata_processor
-from picard.metadata import register_track_metadata_processor
-from picard.script import register_script_function
+
+try:
+    import picard.plugin3  # noqa: F401
+    _IS_PICARD_V3 = True
+except ImportError:
+    _IS_PICARD_V3 = False
 
 from .meta import (
     PLUGIN_API_VERSIONS,
@@ -73,6 +76,7 @@ from .meta import (
     PLUGIN_URL,
     PLUGIN_VERSION,
 )
+from .options import LastFMOptionsPage
 from .plugin import LastFMTagger
 from .script import func_set2
 
@@ -86,31 +90,24 @@ __all__ = [
     'PLUGIN_URL',
     'PLUGIN_VERSION',
     'album_metadata_processor',
+    'disable',
+    'enable',
     'track_metadata_processor',
 ]
 
 
-@register_track_metadata_processor
-def track_metadata_processor(album, metadata, track_node, release_node):
-    """
-    Determine track metadata using track and artist last.fm tags.
-    """
+def _run_track_processor(album, metadata, track_node, release_node, api=None):
     log.info('received track metadata trigger')
-    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=False)
+    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=False, api=api)
     lfmws.before_finalize.append(lfmws.process_track_tags)
 
     lfmws.request_track_toptags()
     lfmws.request_artist_toptags()
 
 
-@register_album_metadata_processor
-def album_metadata_processor(album, metadata, release_node):
-    """
-    Determine album metadata using album, all artist, and all track last.fm
-    tags in the album.
-    """
+def _run_album_processor(album, metadata, release_node, api=None):
     log.info('received album metadata trigger')
-    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=True)
+    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=True, api=api)
     lfmws.before_finalize.append(lfmws.process_album_tags)
 
     lfmws.request_album_toptags()
@@ -118,4 +115,56 @@ def album_metadata_processor(album, metadata, release_node):
     lfmws.request_all_artist_toptags()
 
 
-register_script_function(func_set2, 'set2')
+def track_metadata_processor(album, metadata, track_node, release_node):
+    """
+    Determine track metadata using track and artist last.fm tags (Picard 2.x).
+    """
+    _run_track_processor(album, metadata, track_node, release_node)
+
+
+def album_metadata_processor(album, metadata, release_node):
+    """
+    Determine album metadata using album, all artist, and all track last.fm
+    tags in the album (Picard 2.x).
+    """
+    _run_album_processor(album, metadata, release_node)
+
+
+def _track_metadata_processor_v3(api, album, metadata, track_node, release_node):
+    _run_track_processor(album, metadata, track_node, release_node, api=api)
+
+
+def _album_metadata_processor_v3(api, album, metadata, release_node):
+    _run_album_processor(album, metadata, release_node, api=api)
+
+
+def enable(api):
+    """Picard 3.0 Plugin API v3 entry point."""
+    api.register_track_metadata_processor(_track_metadata_processor_v3)
+    api.register_album_metadata_processor(_album_metadata_processor_v3)
+    if hasattr(api, 'register_script_function'):
+        api.register_script_function(func_set2, 'set2')
+    if LastFMOptionsPage is not None and hasattr(api, 'register_options_page'):
+        api.register_options_page(LastFMOptionsPage)
+
+
+def disable(api=None):
+    """Picard 3.0 Plugin API v3 cleanup hook."""
+    return None
+
+
+if not _IS_PICARD_V3:
+    from picard.metadata import register_album_metadata_processor
+    from picard.metadata import register_track_metadata_processor
+    from picard.script import register_script_function
+
+    register_track_metadata_processor(track_metadata_processor)
+    register_album_metadata_processor(album_metadata_processor)
+    register_script_function(func_set2, 'set2')
+
+    if LastFMOptionsPage is not None:
+        try:
+            from picard.ui.options import register_options_page
+            register_options_page(LastFMOptionsPage)
+        except ImportError:
+            pass

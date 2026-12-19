@@ -1,66 +1,75 @@
-# -*- coding: utf-8 -*-
 import re
+
+
+def _normalize(value):
+    return ' '.join(value.lower().split())
 
 
 class ListSearchlist:
     """
-    create a list-like tag checker from a list of strings.
-    strings can be in any case and whitespace is stripped.
+    Create a list-like tag checker from an iterable of strings.
+    Strings can be in any case and whitespace is normalized.
     """
     def __init__(self, include=None, exclude=None):
-        self.include = [value.lower().strip() for value in include or []]
-        self.exclude = exclude or []
+        self.include = {
+            _normalize(value) for value in (include or []) if _normalize(value)
+        }
+        self.exclude = {
+            _normalize(value) for value in (exclude or []) if _normalize(value)
+        }
 
     def match(self, value):
         """
-        return True if the value is found in the include list of tag names,
-        override to change the matching
+        Return True if the value is found in the include set of tag names.
+        Override to change the matching.
         """
-        # TODO add wildcard matching
-        return value.lower().strip() in self.include
+        return _normalize(value) in self.include
 
     def __contains__(self, value):
         """
-        return True if the value is found in the include list of tag names,
-        return False if the value is in the exclude list or not in include
-        this is the interface used in toptag categorizing
+        Return True if the value is found in the include set of tag names,
+        and False if the value is in the exclude set or not in include.
         """
-        if value.lower() in self.exclude:
-            return None
-        return self.match(value)
+        if not isinstance(value, str):
+            return False
+        if _normalize(value) in self.exclude:
+            return False
+        return bool(self.match(value))
 
     def __repr__(self):
-        return "<{}([{}, ...])>".format(
+        return '<{}([{}, ...])>'.format(
             self.__class__.__name__,
-            ", ".join(self.include[:3])
+            ', '.join(sorted(self.include)[:3])
         )
 
     def add_exclude(self, name):
         """
-        add a single tag name to the exclude list
+        Add a single tag name to the exclude set.
         """
-        self.exclude.append(name.lower().strip())
+        norm = _normalize(name)
+        if norm:
+            self.exclude.add(norm)
 
 
 class StringSearchlist(ListSearchlist):
     """
-    create a list-like tag checker from a string with a certain separator
+    Create a list-like tag checker from a string with a certain separator.
     """
-    def __init__(self, string, separator=","):
-        ListSearchlist.__init__(self, string.split(separator))
+    def __init__(self, string, separator=','):
+        super().__init__(string.split(separator))
 
 
 class RegexpSearchlist(ListSearchlist):
     """
-    use a regular expression to check tags for validity instead of a list
-    with the same "interface": the in comparator
+    Use a regular expression to check tags for validity instead of a list
+    with the same interface (the `in` operator).
     """
     def __init__(self, regexp):
-        ListSearchlist.__init__(self, None)
+        super().__init__(None)
         self.regexp = re.compile(regexp)
 
     def match(self, value):
-        return self.regexp.match(value)
+        return bool(self.regexp.match(value.strip()))
 
     def __repr__(self):
         return "<{}('{}')>".format(

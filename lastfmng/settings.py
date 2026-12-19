@@ -1,10 +1,14 @@
-import codecs
 import os
+
+try:
+    from configparser import ConfigParser, NoOptionError, NoSectionError
+except ImportError:
+    from .vendor.configparser import ConfigParser, NoOptionError, NoSectionError
 
 from picard import log
 from picard.webservice import ratecontrol
+
 from .helpers.searchlists import RegexpSearchlist, StringSearchlist
-from .vendor.configparser import ConfigParser, NoOptionError
 
 config_files = [
     'defaults.ini',
@@ -14,7 +18,7 @@ config_files = [
 
 
 def load_config(filenames):
-    cfg = None
+    cfg = ConfigParser()
     for filename in filenames:
         cfg = load_config_file(filename, cfg)
     return cfg
@@ -22,17 +26,17 @@ def load_config(filenames):
 
 def load_config_file(filename, cfg=None):
     full_path = os.path.join(os.path.dirname(__file__), filename)
-    if not cfg:
+    if cfg is None:
         cfg = ConfigParser()
 
     try:
-        with codecs.open(full_path, 'r', 'utf8') as fh:
+        with open(full_path, encoding='utf-8') as fh:
             cfg.read_file(fh)
     except UnicodeDecodeError:
         log.warning('Configuration is not UTF-8 encoded, trying ISO-8859!')
-        with codecs.open(full_path, 'r', 'latin_1') as fh:
+        with open(full_path, encoding='latin_1') as fh:
             cfg.read_file(fh)
-    except IOError:
+    except OSError:
         pass
 
     return cfg
@@ -40,9 +44,25 @@ def load_config_file(filename, cfg=None):
 
 def get_config(section, name, dtype=''):
     try:
-        return getattr(config, 'get{}'.format(dtype))(section, name)
-    except NoOptionError:
-        pass
+        return getattr(config, f'get{dtype}')(section, name)
+    except (NoSectionError, NoOptionError):
+        return None
+
+
+def parse_abbreviations(raw):
+    if not raw:
+        return set()
+    return {
+        abbr.strip().upper()
+        for abbr in raw.split(',')
+        if abbr.strip()
+    }
+
+
+def _mask_key(key):
+    if not key or len(key) <= 4:
+        return '***'
+    return f'***{key[-4:]}'
 
 
 config = load_config(config_files)
@@ -53,7 +73,7 @@ LASTFM_PORT = config.getint('global', 'lastfm_port')
 LASTFM_KEY = config.get('global', 'lastfm_key')
 LASTFM_PATH = '/2.0/'
 log.info('host: %s:%s', LASTFM_HOST, LASTFM_PORT)
-log.info('key: %s', LASTFM_KEY)
+log.info('key: %s', _mask_key(LASTFM_KEY))
 
 
 ENABLE_COLLECT_UNUSED = config.getboolean('global', 'collect_unused')
@@ -63,15 +83,19 @@ log.info('ignore_feat_artists: %s', ENABLE_IGNORE_FEAT_ARTISTS)
 DEFAULT_UNKNOWN = config.get('global', 'default_unknown').strip()
 log.info('default_unknown: %s', DEFAULT_UNKNOWN)
 
-# list of abbreviations for titlecase
-ABBREVIATIONS = config.get('searchlist', 'abbreviations')
+# set of abbreviations for titlecase
+ABBREVIATIONS = parse_abbreviations(get_config('searchlist', 'abbreviations'))
 
 
 DEBUG_STATS = config.getboolean('global', 'print_tag_stats')
-DEBUG_STATS_TRACK = config.getboolean('global', 'print_tag_stats_track') \
+DEBUG_STATS_TRACK = (
+    config.getboolean('global', 'print_tag_stats_track')
     if DEBUG_STATS else False
-DEBUG_STATS_ALBUM = config.getboolean('global', 'print_tag_stats_album') \
+)
+DEBUG_STATS_ALBUM = (
+    config.getboolean('global', 'print_tag_stats_album')
     if DEBUG_STATS else False
+)
 
 
 # toptag to metatag configuration
@@ -79,16 +103,16 @@ CONFIG = {
     # on album level set the following metadata
     'album': {
         # multiplication factors for each type of toptag
-        'weight': dict(album=15, all_artist=55, all_track=30),
+        'weight': {'album': 15, 'all_artist': 55, 'all_track': 30},
     },
     # for each track set the following metadata
     'track': {
-        'weight': dict(artist=2, track=8),
-    }
+        'weight': {'artist': 2, 'track': 8},
+    },
 }
 
 
-class Category(object):
+class Category:
     def __init__(self, name, searchlist=None):
         self.name = name
         self.searchlist = self.load_searchlist(searchlist)
@@ -127,19 +151,23 @@ class Category(object):
     @property
     def separator(self):
         value = self.category_config('separator')
-        return value.strip('"') if value else None
+        if not value:
+            return None
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        return value or None
 
     def get_metatag(self, scope):
         """
         Return the metatag to assign the category result to.
         """
         assert scope in ('album', 'track')
-        return self.category_config('metatag_{}'.format(scope))
+        return self.category_config(f'metatag_{scope}')
 
     def category_config(self, key, dtype='', default=None):
-        value = get_config('category-{}'.format(self.name), key, dtype)
+        value = get_config(f'category-{self.name}', key, dtype)
         if value is None:
-            value = get_config('category-{}'.format('defaults'), key, dtype)
+            value = get_config('category-defaults', key, dtype)
         if value is None:
             value = default
         return value
@@ -158,13 +186,18 @@ class Category(object):
                 searchlist = StringSearchlist(words)
 
         # exclude 'soundtrack' as a tag
-        if get_config('global', 'soundtrack_is_no_genre', 'boolean'):
+        if (
+            searchlist is not None
+            and get_config('global', 'soundtrack_is_no_genre', 'boolean')
+        ):
             searchlist.add_exclude('soundtrack')
 
         return searchlist
 
     def _get_threshold(self, tags):
-        threshold = max([score for tag, score in tags]) * self.threshold
+        if not tags:
+            return 0
+        threshold = max(score for _, score in tags) * self.threshold
         log.info(
             '%s: score threshold: %s (%.0f%%)',
             self, threshold, self.threshold * 100
@@ -175,6 +208,8 @@ class Category(object):
         """
         Exclude tags not relevant for this category.
         """
+        if self.searchlist is None:
+            return []
         return [
             (tag, score)
             for tag, score in tags
@@ -222,7 +257,7 @@ class Category(object):
         log.info(
             '%s: %s%s',
             self,
-            ', '.join(['{} ({})'.format(t, s) for t, s in tags][:limit]),
+            ', '.join([f'{t} ({s})' for t, s in tags[:limit]]),
             ', ...' if len(tags) > limit else '',
         )
 
@@ -231,7 +266,7 @@ CATEGORIES = [
     # grouping is used as major/high level category
     Category('grouping'),
     Category('genre'),
-    # eg. angry, cheerful, clam, ...
+    # eg. angry, cheerful, calm, ...
     Category('mood'),
     # eg. background, late night, party
     Category('occasion'),
@@ -247,7 +282,7 @@ CATEGORIES = [
     Category('year'),
 ]
 log.info('enabled categories: %s', ', '.join([
-    '{} ({})'.format(c.name, c.limit)
+    f'{c.name} ({c.limit})'
     for c
     in CATEGORIES
     if c.is_enabled is True
@@ -262,7 +297,9 @@ ratecontrol.set_minimum_delay((LASTFM_HOST, LASTFM_PORT), 200)
 
 def translate_tag(name):
     try:
-        name = config.get('translations', name.lower())
-    except NoOptionError:
+        translated = config.get('translations', name.lower())
+        if translated:
+            return translated.strip().lower()
+    except (NoSectionError, NoOptionError):
         pass
     return name

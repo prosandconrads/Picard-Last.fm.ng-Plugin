@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Last.fm.ng plugin
 -----------------
@@ -59,24 +58,45 @@ The filenames will be::
 In addition the special characters `*|:"<>?` are replaced by `~` in the whole
 string.
 """
-from __future__ import absolute_import, unicode_literals
-
 from picard import log
 from picard.metadata import register_album_metadata_processor
 from picard.metadata import register_track_metadata_processor
 from picard.script import register_script_function
-from .meta import *
+
+from .meta import (
+    PLUGIN_API_VERSIONS,
+    PLUGIN_AUTHOR,
+    PLUGIN_DESCRIPTION,
+    PLUGIN_LICENSE,
+    PLUGIN_LICENSE_URL,
+    PLUGIN_NAME,
+    PLUGIN_URL,
+    PLUGIN_VERSION,
+)
 from .plugin import LastFMTagger
 from .script import func_set2
+
+__all__ = [
+    'PLUGIN_API_VERSIONS',
+    'PLUGIN_AUTHOR',
+    'PLUGIN_DESCRIPTION',
+    'PLUGIN_LICENSE',
+    'PLUGIN_LICENSE_URL',
+    'PLUGIN_NAME',
+    'PLUGIN_URL',
+    'PLUGIN_VERSION',
+    'album_metadata_processor',
+    'track_metadata_processor',
+]
 
 
 @register_track_metadata_processor
 def track_metadata_processor(album, metadata, track_node, release_node):
     """
-    Determine track metadata using track and artist last.fm tags
+    Determine track metadata using track and artist last.fm tags.
     """
     log.info('received track metadata trigger')
-    lfmws = LastFMTagger(album, metadata, release_node)
+    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=False)
     lfmws.before_finalize.append(lfmws.process_track_tags)
 
     lfmws.request_track_toptags()
@@ -86,11 +106,11 @@ def track_metadata_processor(album, metadata, track_node, release_node):
 @register_album_metadata_processor
 def album_metadata_processor(album, metadata, release_node):
     """
-    Determine album metadata using album and all artist and all track last.fm
+    Determine album metadata using album, all artist, and all track last.fm
     tags in the album.
     """
     log.info('received album metadata trigger')
-    lfmws = LastFMTagger(album, metadata, release_node)
+    lfmws = LastFMTagger(album, metadata, release_node, load_tracks=True)
     lfmws.before_finalize.append(lfmws.process_album_tags)
 
     lfmws.request_album_toptags()
@@ -98,4 +118,4 @@ def album_metadata_processor(album, metadata, release_node):
     lfmws.request_all_artist_toptags()
 
 
-register_script_function(func_set2, "set2")
+register_script_function(func_set2, 'set2')

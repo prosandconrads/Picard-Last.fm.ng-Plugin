@@ -1,16 +1,13 @@
-# -*- coding: utf-8 -*-
-
-
 class SearchTree(dict):
     def __init__(self, trunk, branches):
-        # TODO add lowercase-ing to all tags
         self.trunk = trunk
-        dict.__init__(self, branches)
+        normalized = {k.lower(): v for k, v in branches.items()}
+        super().__init__(normalized)
 
     def get_searchlist(self, result):
         try:
-            toptags = result.get(self.trunk, None)
+            toptags = result.get(self.trunk)
             toptag_name = toptags[0][0].lower()
-            return self.get(toptag_name, None)
-        except:
+            return self.get(toptag_name)
+        except (TypeError, IndexError, AttributeError):
             return None

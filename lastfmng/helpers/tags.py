@@ -4,14 +4,18 @@ import re
 from .. import settings
 from ..vendor.titlecase import titlecase
 
+_FEAT_ARTIST_RE = re.compile(
+    r'^(.+?)(?:\s*[\(\[,]\s*|\s+)'
+    r'(?:(?:feat|ft)\.|\b(?:feat|ft|featuring)\b\s+)\s*\S.*$',
+    re.IGNORECASE,
+)
+
 
 def uniq(iterable):
     """
-    Make an iterable unique, preserving the order, returns a list
-    http://code.activestate.com/recipes/52560/
+    Make an iterable unique, preserving the order, returns a list.
     """
-    data = {}
-    return [data.setdefault(e, e) for e in iterable if e not in data]
+    return list(dict.fromkeys(iterable))
 
 
 def abbreviations(word, **kwargs):
@@ -21,27 +25,36 @@ def abbreviations(word, **kwargs):
 
 def join_tags(tuples, limit=None, separator=', ', sort=True, apply_titlecase=True):
     """
-    create a metatag string for a list of tag tuples
-    tag names are title-cased (override using titlecase)
-    tags are sorted alphabetically (override using sort)
-    tags are joined together using ", " (override using separator)
-    if separator is None, tags are not joined, but a list is returned
+    Create a metatag string for a list of tag tuples.
+    Tag names are title-cased (override using apply_titlecase).
+    Tags are sorted alphabetically (override using sort).
+    Tags are joined together using ", " (override using separator).
+    If separator is None, tags are not joined, and a list is returned.
     """
-    # first limit to only the top ones...
+    # Deduplicate by normalized tag name before applying limit so duplicates
+    # (e.g. from category overflow/prepend) do not consume limit slots.
+    seen = set()
+    unique_tuples = []
+    for tag, score in tuples:
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            unique_tuples.append((tag, score))
+
+    # First limit to only the top ones...
     if limit:
-        tuples = tuples[:limit]
-    # then sort alphabetically
+        unique_tuples = unique_tuples[:limit]
+    # Then sort alphabetically
     if sort:
-        tuples = sorted(tuples, key=operator.itemgetter(0), reverse=False)
-    # fix case or not.
+        unique_tuples = sorted(unique_tuples, key=operator.itemgetter(0), reverse=False)
+    # Fix case or not.
     if apply_titlecase:
         rv = [
             titlecase(tag, callback=abbreviations)
-            for (tag, score) in tuples
+            for (tag, score) in unique_tuples
         ]
     else:
-        rv = [tag for (tag, score) in tuples]
-    # remove duplicates, that we might have gotten from overflow
+        rv = [tag for (tag, score) in unique_tuples]
     rv = uniq(rv)
     if separator is None:
         return rv
@@ -50,22 +63,22 @@ def join_tags(tuples, limit=None, separator=', ', sort=True, apply_titlecase=Tru
 
 def apply_tag_weight(*args):
     """
-    accepts a list of tuples.
-    each tuple contains as first element a list of tag-tuples (name, score)
-    and as second a weight factor.
-    returns a list of tag-tuples, sorted by score (high first).
+    Accepts a sequence of (tags, weight) pairs where `tags` is an iterable of
+    (name, score) tuples and `weight` is a numeric multiplier.
+    Returns a list of (name, weighted_score) tuples, sorted by score descending
+    with deterministic alphabetical tie-breaking.
     """
     rv = {}
     for tags, weight in args:
         for name, score in tags:
-            score = score * weight
-            rv[name] = score + rv.get(name, 0)
-    tuples = sorted(rv.items(), key=operator.itemgetter(1), reverse=True)
-    return tuples
+            rv[name] = rv.get(name, 0) + score * weight
+    return sorted(rv.items(), key=lambda item: (-item[1], item[0]))
 
 
 def strip_feat_artist(artist):
-    match = re.match(r'([\s\S]+) feat.([\s\S]+)', artist, re.IGNORECASE)
+    if not artist:
+        return artist
+    match = _FEAT_ARTIST_RE.match(artist)
     if match:
-        return match.group(1)
+        return match.group(1).strip()
     return artist

@@ -1,48 +1,742 @@
-
-from lastfmng import ListChecker, StringChecker, RegexChecker
-
-def test_ListChecker():
-    c1 = ListChecker(["pop", "rock", "jazz"])
-    assert "pop" in c1
-    assert "rock" in c1
-    assert "jazz" in c1
-
-def test_StringChecker():
-    c1 = StringChecker("pop, rock, jazz")
-    assert "pop" in c1
-    assert "rock" in c1
-    assert "jazz" in c1
-
-    c2 = StringChecker("pop rock jazz", " ")
-    assert "pop" in c2
-    assert "rock" in c2
-    assert "jazz" in c2
-
-def test_RegexChecker():
-    c1 = RegexChecker("^([1-9][0-9])*[0-9]0s$")
-    assert "80s" in c1
-    assert "1980s" in c1
-    assert "1880s" in c1
-    assert "00s" in c1
-    assert "2000s" in c1
-    assert not "2001s" in c1
-    assert not "81s" in c1
-    assert not "1881s" in c1
-    assert not "0080s" in c1
-    assert not "080s" in c1
-
-    c2 = RegexChecker("^[1-9][0-9]{3}$")
-    assert not "0" in c2
-    assert not "1" in c2
-    assert not "10" in c2
-    assert not "100" in c2
-    assert "1000" in c2
-    assert not "10000" in c2
-    assert "2000" in c2
-    assert "1995" in c2
-    assert "2011" in c2
-    assert "3587" in c2
-    assert not "unknown" in c2
-    assert not "0000" in c2
+import configparser
+import io
+import os
+import sys
+import tempfile
+import types
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
 
 
+def _install_picard_and_qt_stubs():
+    """Install lightweight PyQt5 and Picard stubs when running outside Picard."""
+    if 'PyQt5' not in sys.modules:
+        pyqt5 = types.ModuleType('PyQt5')
+        qtcore = types.ModuleType('PyQt5.QtCore')
+        qtnetwork = types.ModuleType('PyQt5.QtNetwork')
+
+        class _QObject:
+            def __init__(self, *args, **kwargs):
+                pass
+
+        class _QTimer:
+            _queue = []
+
+            @classmethod
+            def singleShot(cls, msec, callback):
+                cls._queue.append(callback)
+
+            @classmethod
+            def flush(cls):
+                while cls._queue:
+                    cb = cls._queue.pop(0)
+                    cb()
+
+            @classmethod
+            def clear(cls):
+                cls._queue.clear()
+
+        class _QNetworkRequest:
+            PreferCache = 2
+
+            class CacheLoadControl:
+                PreferCache = 2
+
+        qtcore.QObject = _QObject
+        qtcore.QTimer = _QTimer
+        qtnetwork.QNetworkRequest = _QNetworkRequest
+        pyqt5.QtCore = qtcore
+        pyqt5.QtNetwork = qtnetwork
+
+        sys.modules['PyQt5'] = pyqt5
+        sys.modules['PyQt5.QtCore'] = qtcore
+        sys.modules['PyQt5.QtNetwork'] = qtnetwork
+
+    if 'picard' not in sys.modules:
+        picard = types.ModuleType('picard')
+        picard_log = types.ModuleType('picard.log')
+        picard_const = types.ModuleType('picard.const')
+        picard_mbjson = types.ModuleType('picard.mbjson')
+        picard_metadata = types.ModuleType('picard.metadata')
+        picard_track = types.ModuleType('picard.track')
+        picard_script = types.ModuleType('picard.script')
+        picard_util = types.ModuleType('picard.util')
+        picard_webservice = types.ModuleType('picard.webservice')
+        picard_ratecontrol = types.ModuleType('picard.webservice.ratecontrol')
+
+        for level in ('debug', 'info', 'warning', 'error'):
+            setattr(picard_log, level, lambda *a, **kw: None)
+
+        picard_const.USER_PLUGIN_DIR = tempfile.gettempdir()
+
+        class _Metadata(dict):
+            def __getitem__(self, key):
+                val = super().get(key, '')
+                if isinstance(val, list):
+                    return '; '.join(val)
+                return val
+
+            def getall(self, key):
+                val = super().get(key)
+                if val is None:
+                    return []
+                if isinstance(val, list):
+                    return list(val)
+                return [val] if val else []
+
+            def copy(self, other):
+                self.clear()
+                if other:
+                    for k, v in dict.items(other):
+                        dict.__setitem__(self, k, list(v) if isinstance(v, list) else v)
+
+        class _Track:
+            def __init__(self, track_id, album=None):
+                self.id = track_id
+                self.album = album
+                self.metadata = _Metadata()
+
+            def _customize_metadata(self):
+                pass
+
+        def _medium_to_metadata(medium_node, metadata):
+            if 'position' in medium_node:
+                metadata['discnumber'] = str(medium_node['position'])
+
+        def _track_to_metadata(track_node, track):
+            if 'title' in track_node:
+                track.metadata['title'] = track_node['title']
+            if 'artist' in track_node:
+                track.metadata['artist'] = track_node['artist']
+            if 'number' in track_node:
+                track.metadata['tracknumber'] = str(track_node['number'])
+
+        picard_metadata.Metadata = _Metadata
+        picard_metadata.register_album_metadata_processor = lambda fn: fn
+        picard_metadata.register_track_metadata_processor = lambda fn: fn
+        picard_track.Track = _Track
+        picard_mbjson.medium_to_metadata = _medium_to_metadata
+        picard_mbjson.track_to_metadata = _track_to_metadata
+        picard_script.register_script_function = lambda fn, name=None: fn
+
+        def _build_qurl(host, port=80, path=None, queryargs=None):
+            return types.SimpleNamespace(
+                host=host,
+                port=port,
+                path=path,
+                queryargs=dict(queryargs or {}),
+            )
+
+        picard_util.build_qurl = _build_qurl
+
+        picard_ratecontrol.minimum_delays = {}
+        picard_ratecontrol.set_minimum_delay = (
+            lambda hostkey, delay: picard_ratecontrol.minimum_delays.__setitem__(hostkey, delay)
+        )
+        picard_webservice.ratecontrol = picard_ratecontrol
+
+        picard.log = picard_log
+        picard.const = picard_const
+        picard.mbjson = picard_mbjson
+        picard.metadata = picard_metadata
+        picard.track = picard_track
+        picard.script = picard_script
+        picard.util = picard_util
+        picard.webservice = picard_webservice
+
+        sys.modules['picard'] = picard
+        sys.modules['picard.log'] = picard_log
+        sys.modules['picard.const'] = picard_const
+        sys.modules['picard.mbjson'] = picard_mbjson
+        sys.modules['picard.metadata'] = picard_metadata
+        sys.modules['picard.track'] = picard_track
+        sys.modules['picard.script'] = picard_script
+        sys.modules['picard.util'] = picard_util
+        sys.modules['picard.webservice'] = picard_webservice
+        sys.modules['picard.webservice.ratecontrol'] = picard_ratecontrol
+
+
+_install_picard_and_qt_stubs()
+
+from PyQt5 import QtCore  # noqa: E402
+from picard.metadata import Metadata  # noqa: E402
+
+import lastfmng  # noqa: E402
+from lastfmng import plugin, settings  # noqa: E402
+from lastfmng.bin import readtags  # noqa: E402
+from lastfmng.helpers.experimental import SearchTree  # noqa: E402
+from lastfmng.helpers.searchlists import (  # noqa: E402
+    ListSearchlist,
+    RegexpSearchlist,
+    StringSearchlist,
+)
+from lastfmng.helpers.tags import (  # noqa: E402
+    abbreviations,
+    apply_tag_weight,
+    join_tags,
+    strip_feat_artist,
+    uniq,
+)
+from lastfmng.script import func_set2  # noqa: E402
+from lastfmng.vendor.titlecase import titlecase  # noqa: E402
+
+
+class _FakeWebService:
+    """Mock Picard WebService supporting either `get_url` (2.9+) or legacy `get`."""
+
+    def __init__(self, use_get_url=True):
+        self.calls = []
+        if use_get_url:
+            self.get_url = self._get_url
+        else:
+            self.get = self._get
+
+    def _get_url(self, **kwargs):
+        self.calls.append(('get_url', kwargs))
+        return kwargs
+
+    def _get(self, **kwargs):
+        self.calls.append(('get', kwargs))
+        return kwargs
+
+
+class _FakeTagger:
+    def __init__(self, webservice):
+        self.webservice = webservice
+
+
+class _FakeAlbum:
+    def __init__(self, webservice, metadata=None):
+        self.tagger = _FakeTagger(webservice)
+        self._requests = 0
+        self._new_metadata = metadata or Metadata()
+        self.finalized_count = 0
+
+    def _finalize_loading(self, error):
+        self.finalized_count += 1
+
+
+class TestSearchlists(unittest.TestCase):
+    def test_list_searchlist(self):
+        sl = ListSearchlist(['Pop', '  Rock  ', 'blues\nrock', ''], exclude=['  Noise '])
+        self.assertIn('pop', sl)
+        self.assertIn('ROCK', sl)
+        self.assertIn('blues rock', sl)
+        self.assertNotIn('', sl)
+        self.assertNotIn('noise', sl)
+        self.assertIs(sl.__contains__('noise'), False)
+        self.assertIs(sl.__contains__('pop'), True)
+        self.assertIs(sl.__contains__(123), False)
+
+        sl.add_exclude('Pop')
+        self.assertNotIn('pop', sl)
+        self.assertNotIn(' pop ', sl)
+        self.assertIn('ListSearchlist', repr(sl))
+
+    def test_string_searchlist(self):
+        sl1 = StringSearchlist('pop, rock, dark\nambient, jazz,')
+        self.assertIn('pop', sl1)
+        self.assertIn('rock', sl1)
+        self.assertIn('dark ambient', sl1)
+        self.assertIn('jazz', sl1)
+        self.assertNotIn('', sl1)
+
+        sl2 = StringSearchlist('pop rock jazz', ' ')
+        self.assertIn('pop', sl2)
+        self.assertIn('rock', sl2)
+        self.assertIn('jazz', sl2)
+
+    def test_regexp_searchlist(self):
+        decade = RegexpSearchlist(r'^([1-9][0-9])*[0-9]0s$')
+        for valid in ('80s', '1980s', '1880s', '00s', '2000s', ' 90s '):
+            self.assertIn(valid, decade)
+        for invalid in ('2001s', '81s', '1881s', '0080s', '080s'):
+            self.assertNotIn(invalid, decade)
+        self.assertIs(decade.__contains__('80s'), True)
+        self.assertIs(decade.__contains__('81s'), False)
+
+        year = RegexpSearchlist(r'^[1-9][0-9]{3}$')
+        for valid in ('1000', '2000', '1995', '2011', '3587'):
+            self.assertIn(valid, year)
+        for invalid in ('0', '1', '10', '100', '10000', 'unknown', '0000'):
+            self.assertNotIn(invalid, year)
+
+
+class TestDefaultsIniIntegrity(unittest.TestCase):
+    def test_no_broken_multiline_tags_or_duplicates(self):
+        cfg = configparser.ConfigParser()
+        ini_path = os.path.join(os.path.dirname(settings.__file__), 'defaults.ini')
+        cfg.read(ini_path, encoding='utf-8')
+
+        all_terms = set()
+        for key, raw in cfg['searchlist'].items():
+            if key == 'abbreviations':
+                continue
+            items = [item.strip() for item in raw.split(',')]
+            self.assertTrue(all(items), f'Empty item in searchlist.{key}')
+            for item in items:
+                self.assertNotIn('\n', item, f'Line-wrapped tag in {key}: {item!r}')
+                self.assertNotIn('\r', item, f'CR in tag in {key}: {item!r}')
+            lowered = [item.lower() for item in items]
+            self.assertEqual(
+                len(lowered),
+                len(set(lowered)),
+                f'Duplicate entries in searchlist.{key}',
+            )
+            all_terms.update(lowered)
+
+        # Every translation target must exist in at least one searchlist
+        for src, dst in cfg['translations'].items():
+            self.assertIn(
+                dst.strip().lower(),
+                all_terms,
+                f'Translation target {dst!r} (from {src!r}) not in any searchlist',
+            )
+
+    def test_previously_broken_multiword_and_typo_tags_match(self):
+        by_name = {c.name: c.searchlist for c in settings.CATEGORIES}
+        for tag in ('blues rock', 'dark ambient', 'modern rock', 'post punk', 'roots reggae'):
+            self.assertIn(tag, by_name['genre'])
+        self.assertIn('hanging out', by_name['occasion'])
+        self.assertIn('one hit wonders', by_name['category'])
+        self.assertIn('middle eastern', by_name['country'])
+        for city in ('san francisco', 'rio de janeiro', 'new jersey', 'kansas city'):
+            self.assertIn(city, by_name['city'])
+        for grp in ('psychedelic', 'bebop', 'rhythmic soul', 'thrash metal'):
+            self.assertIn(grp, by_name['grouping'])
+
+
+class TestTagHelpers(unittest.TestCase):
+    def test_uniq(self):
+        self.assertEqual(uniq(['b', 'a', 'b', 'c', 'a']), ['b', 'a', 'c'])
+
+    def test_abbreviations_and_titlecase(self):
+        self.assertIsInstance(settings.ABBREVIATIONS, set)
+        self.assertIn('USA', settings.ABBREVIATIONS)
+        self.assertIn('R&B', settings.ABBREVIATIONS)
+        # Single letters must NOT match as substrings of 'USA, UK'
+        self.assertIsNone(abbreviations('a'))
+        self.assertIsNone(abbreviations('s'))
+        self.assertEqual(abbreviations('usa'), 'USA')
+        self.assertEqual(abbreviations('r&b'), 'R&B')
+
+        self.assertEqual(titlecase('r&b', callback=abbreviations), 'R&B')
+        self.assertEqual(titlecase('idm', callback=abbreviations), 'IDM')
+        self.assertEqual(titlecase('native us', callback=abbreviations), 'Native US')
+        self.assertEqual(titlecase('rock a billy', callback=abbreviations), 'Rock a Billy')
+
+    def test_join_tags_deduplicates_before_limit(self):
+        tuples = [
+            ('hard rock', 100),
+            ('hard rock', 80),
+            ('metal', 90),
+            ('punk', 70),
+            ('grunge', 60),
+        ]
+        result = join_tags(tuples, limit=4, separator=', ', sort=False, apply_titlecase=True)
+        self.assertEqual(result, 'Hard Rock, Metal, Punk, Grunge')
+
+    def test_join_tags_list_and_sort(self):
+        tuples = [('rock', 100), ('ambient', 80), ('r&b', 60)]
+        self.assertEqual(
+            join_tags(tuples, limit=3, separator=None, sort=True, apply_titlecase=True),
+            ['Ambient', 'R&B', 'Rock'],
+        )
+        self.assertEqual(
+            join_tags(tuples, limit=2, separator=' / ', sort=False, apply_titlecase=False),
+            'rock / ambient',
+        )
+
+    def test_apply_tag_weight_and_deterministic_ties(self):
+        tags = apply_tag_weight(
+            ([('zeta', 50), ('alpha', 50), ('rock', 80)], 2),
+            ([('rock', 10)], 3),
+        )
+        self.assertEqual(tags, [('rock', 190), ('alpha', 100), ('zeta', 100)])
+
+    def test_strip_feat_artist(self):
+        cases = {
+            'Daft Punk feat. Pharrell Williams': 'Daft Punk',
+            'Daft Punk feat Pharrell Williams': 'Daft Punk',
+            'Daft Punk ft. Pharrell Williams': 'Daft Punk',
+            'Daft Punk ft Pharrell Williams': 'Daft Punk',
+            'Daft Punk featuring Pharrell Williams': 'Daft Punk',
+            'Daft Punk (feat. Pharrell Williams)': 'Daft Punk',
+            'Daft Punk [ft. Pharrell Williams]': 'Daft Punk',
+            'Daft Punk, feat. Pharrell Williams': 'Daft Punk',
+            'Daft Punk FEAT. Pharrell': 'Daft Punk',
+            'Little Feat': 'Little Feat',
+            'The Feats': 'The Feats',
+            'Some Feather Band': 'Some Feather Band',
+            'Great Feature': 'Great Feature',
+            'Daft Punk': 'Daft Punk',
+            '': '',
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(strip_feat_artist(raw), expected, f'Failed for {raw!r}')
+
+
+class TestScriptAndExperimental(unittest.TestCase):
+    def test_func_set2_with_metadata_and_dict(self):
+        class _Parser:
+            def __init__(self, ctx):
+                self.context = ctx
+
+        # Picard Metadata context
+        meta = Metadata()
+        parser = _Parser(meta)
+        self.assertEqual(func_set2(parser, 'genre', 'Soundtrack'), '')
+        self.assertEqual(meta.getall('genre'), ['Soundtrack'])
+        func_set2(parser, 'genre', 'Score')
+        self.assertEqual(meta.getall('genre'), ['Soundtrack', 'Score'])
+        # Duplicate is not added again
+        func_set2(parser, 'genre', 'Soundtrack')
+        self.assertEqual(meta.getall('genre'), ['Soundtrack', 'Score'])
+        # Hidden variable maps _foo -> ~foo
+        func_set2(parser, '_hidden', 'val')
+        self.assertEqual(meta.getall('~hidden'), ['val'])
+        # Empty value is no-op
+        func_set2(parser, 'genre', '')
+        self.assertEqual(meta.getall('genre'), ['Soundtrack', 'Score'])
+
+        # Plain dict fallback with semicolon-space string
+        d = {'genre': 'Rock; Pop'}
+        d_parser = _Parser(d)
+        func_set2(d_parser, 'genre', 'Soundtrack')
+        self.assertEqual(d['genre'], ['Rock', 'Pop', 'Soundtrack'])
+
+    def test_search_tree_case_insensitive(self):
+        tree = SearchTree('grouping', {'Rock': ['indie rock', 'punk']})
+        self.assertEqual(
+            tree.get_searchlist({'grouping': [('ROCK', 100)]}),
+            ['indie rock', 'punk'],
+        )
+        self.assertIsNone(tree.get_searchlist({'grouping': []}))
+        self.assertIsNone(tree.get_searchlist({}))
+
+
+class TestSettings(unittest.TestCase):
+    def test_get_config_missing_section_and_option(self):
+        self.assertIsNone(settings.get_config('nonexistent-section', 'foo'))
+        self.assertIsNone(settings.get_config('global', 'nonexistent-option'))
+
+    def test_translate_tag_normalizes_case(self):
+        self.assertEqual(settings.translate_tag('Hip Hop'), 'hip-hop')
+        self.assertEqual(settings.translate_tag('DnB'), 'drum and bass')
+        self.assertEqual(settings.translate_tag('unknown-tag'), 'unknown-tag')
+
+    def test_category_separator_quotes(self):
+        cat = settings.Category('grouping')
+        self.assertEqual(cat.separator, ', ')
+        with mock.patch.object(cat, 'category_config', return_value="'; '"):
+            self.assertEqual(cat.separator, '; ')
+        with mock.patch.object(cat, 'category_config', return_value=''):
+            self.assertIsNone(cat.separator)
+
+    def test_category_without_searchlist_does_not_crash(self):
+        cat = settings.Category('nonexistent_custom_category')
+        self.assertIsNone(cat.searchlist)
+        self.assertEqual(cat.filter_tags([('rock', 100)]), [])
+
+    def test_mask_key(self):
+        self.assertEqual(settings._mask_key('0a8b8f968b285654f9b4f16e8e33f2ee'), '***f2ee')
+        self.assertEqual(settings._mask_key('1234'), '***')
+        self.assertEqual(settings._mask_key(''), '***')
+
+
+class TestResponseParsing(unittest.TestCase):
+    def test_parse_json_list_and_single_dict(self):
+        data = {
+            'toptags': {
+                'tag': [
+                    {'name': 'Hip Hop', 'count': 100},
+                    {'name': 'zero-tag', 'count': 0},
+                    {'name': 'bad-count', 'count': 'nan'},
+                    {'name': 'Jazz', 'count': '65'},
+                ]
+            }
+        }
+        tags, should_cache = plugin.parse_toptags_response(data, None, 0)
+        self.assertTrue(should_cache)
+        self.assertEqual(tags, [('hip-hop', 100), ('jazz', 65)])
+
+        single = {'toptags': {'tag': {'name': 'Rock', 'count': 90}}}
+        tags2, should_cache2 = plugin.parse_toptags_response(single, None, 0)
+        self.assertTrue(should_cache2)
+        self.assertEqual(tags2, [('rock', 90)])
+
+    def test_parse_json_errors(self):
+        # Permanent not-found error code 6 -> cache empty result
+        tags, should_cache = plugin.parse_toptags_response(
+            {'error': 6, 'message': 'Artist not found'}, None, 0
+        )
+        self.assertEqual(tags, [])
+        self.assertTrue(should_cache)
+
+        # Transient rate-limit error code 29 -> do NOT cache
+        tags, should_cache = plugin.parse_toptags_response(
+            {'error': 29, 'message': 'Rate limit exceeded'}, None, 0
+        )
+        self.assertEqual(tags, [])
+        self.assertFalse(should_cache)
+
+    def test_parse_network_error_does_not_crash(self):
+        class _QByteArray:
+            def data(self):
+                return b'server error'
+
+        for payload in (_QByteArray(), b'raw bytes', None, 'str error'):
+            tags, should_cache = plugin.parse_toptags_response(payload, None, 500)
+            self.assertEqual(tags, [])
+            self.assertFalse(should_cache)
+
+    def test_parse_xml_fallback(self):
+        def _node(text='', attribs=None, **children):
+            n = types.SimpleNamespace(text=text, attribs=attribs or {})
+            for k, v in children.items():
+                setattr(n, k, v)
+            return n
+
+        xml_ok = _node(
+            lfm=[
+                _node(
+                    attribs={'status': 'ok'},
+                    toptags=[
+                        _node(
+                            tag=[
+                                _node(name=[_node('Trip Hop')], count=[_node('80')]),
+                                _node(name=[_node('Noise')], count=[_node('0')]),
+                            ]
+                        )
+                    ],
+                )
+            ]
+        )
+        tags, should_cache = plugin.parse_toptags_response(xml_ok, None, 0)
+        self.assertTrue(should_cache)
+        self.assertEqual(tags, [('trip-hop', 80)])
+
+        xml_err6 = _node(
+            lfm=[
+                _node(
+                    attribs={'status': 'failed'},
+                    error=[_node('Not found', attribs={'code': '6'})],
+                )
+            ]
+        )
+        tags_err, cache_err = plugin.parse_toptags_response(xml_err6, None, 0)
+        self.assertEqual(tags_err, [])
+        self.assertTrue(cache_err)
+
+
+class TestPluginWorkflowAndCaching(unittest.TestCase):
+    def setUp(self):
+        plugin.CACHE.clear()
+        plugin.PENDING.clear()
+        QtCore.QTimer.clear()
+
+    def tearDown(self):
+        plugin.CACHE.clear()
+        plugin.PENDING.clear()
+        QtCore.QTimer.clear()
+
+    def _make_release_node(self):
+        return {
+            'media': [
+                {
+                    'position': 1,
+                    'tracks': [
+                        {'recording': {'id': 'r1'}, 'title': 'Song 1', 'artist': 'Daft Punk', 'number': 1},
+                        {'recording': {'id': 'r2'}, 'title': 'Song 2', 'artist': 'Daft Punk', 'number': 2},
+                    ],
+                }
+            ]
+        }
+
+    def test_pending_deduplication_and_cache_hit(self):
+        ws = _FakeWebService(use_get_url=True)
+        album_meta = Metadata({'album': 'Discovery', 'albumartist': 'Daft Punk'})
+        album = _FakeAlbum(ws, album_meta)
+        release = self._make_release_node()
+
+        # Run album processor (1 album + 2 tracks + 2 artists -> only 4 unique HTTP requests)
+        lastfmng.album_metadata_processor(album, album_meta, release)
+        # Run track processors for both tracks (all 4 lookups already PENDING -> 0 extra HTTP requests!)
+        t1_meta = Metadata({'title': 'Song 1', 'artist': 'Daft Punk', 'tracknumber': '1'})
+        t2_meta = Metadata({'title': 'Song 2', 'artist': 'Daft Punk', 'tracknumber': '2'})
+        lastfmng.track_metadata_processor(album, t1_meta, release['media'][0]['tracks'][0], release)
+        lastfmng.track_metadata_processor(album, t2_meta, release['media'][0]['tracks'][1], release)
+
+        # Only 4 unique HTTP calls: album, song 1, song 2, artist (deduplicated across 4 callers!)
+        self.assertEqual(len(ws.calls), 4)
+        self.assertEqual(album._requests, 9)  # 5 album-level + 2*2 track-level
+        self.assertEqual(album.finalized_count, 0)
+
+        # Deliver responses for all 4 HTTP calls
+        responses = {
+            'album.gettoptags': {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'house', 'count': 80}]}},
+            'artist.gettoptags': {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'french', 'count': 90}, {'name': 'paris', 'count': 85}]}},
+            'track.gettoptags': {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'disco', 'count': 75}, {'name': 'happy', 'count': 70}]}},
+        }
+        for call_type, kwargs in ws.calls:
+            self.assertEqual(call_type, 'get_url')
+            self.assertEqual(kwargs['parse_response_type'], 'json')
+            qargs = kwargs['url'].queryargs
+            self.assertEqual(qargs['format'], 'json')
+            method = qargs['method']
+            kwargs['handler'](responses[method], None, 0)
+
+        self.assertEqual(len(plugin.PENDING), 0)
+        self.assertEqual(album._requests, 0)
+        self.assertEqual(album.finalized_count, 1)
+
+        # Verify tags populated for both album and tracks!
+        self.assertEqual(album_meta['albumgrouping'], 'Electronic')
+        self.assertIn('House', album_meta.getall('albumgenre'))
+        self.assertEqual(t1_meta['grouping'], 'Electronic')
+        self.assertEqual(t2_meta['grouping'], 'Electronic')
+        self.assertIn('Disco', t1_meta.getall('genre'))
+        self.assertIn('Happy', t1_meta.getall('mood'))
+
+        # Second run hits CACHE: 0 new HTTP calls, still finalizes via QTimer!
+        ws.calls.clear()
+        album2_meta = Metadata({'album': 'Discovery', 'albumartist': 'Daft Punk'})
+        album2 = _FakeAlbum(ws, album2_meta)
+        lastfmng.album_metadata_processor(album2, album2_meta, release)
+        self.assertEqual(len(ws.calls), 0)
+        self.assertGreater(album2._requests, 0)
+
+        QtCore.QTimer.flush()
+        self.assertEqual(album2._requests, 0)
+        self.assertEqual(album2.finalized_count, 1)
+        self.assertEqual(album2_meta['albumgrouping'], 'Electronic')
+
+    def test_legacy_webservice_get_fallback(self):
+        ws = _FakeWebService(use_get_url=False)
+        meta = Metadata({'title': 'One More Time', 'artist': 'Daft Punk', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        lastfmng.track_metadata_processor(album, meta, {}, None)
+        self.assertEqual(len(ws.calls), 2)
+        self.assertTrue(all(call_type == 'get' for call_type, _ in ws.calls))
+
+    def test_network_error_notifies_all_waiters_and_allows_retry(self):
+        ws = _FakeWebService(use_get_url=True)
+        meta1 = Metadata({'title': 'Track A', 'artist': 'Artist X', 'tracknumber': '1'})
+        meta2 = Metadata({'title': 'Track B', 'artist': 'Artist X', 'tracknumber': '2'})
+        album = _FakeAlbum(ws)
+
+        lastfmng.track_metadata_processor(album, meta1, {}, None)
+        lastfmng.track_metadata_processor(album, meta2, {}, None)
+
+        # 3 HTTP calls: Track A, Artist X (deduped), Track B
+        self.assertEqual(len(ws.calls), 3)
+        for _, kwargs in ws.calls:
+            kwargs['handler'](b'timeout', None, 504)
+
+        self.assertEqual(len(plugin.PENDING), 0)
+        self.assertEqual(len(plugin.CACHE), 0)
+        self.assertEqual(album._requests, 0)
+        self.assertEqual(album.finalized_count, 1)
+        self.assertEqual(meta1['grouping'], settings.DEFAULT_UNKNOWN)
+        self.assertEqual(meta2['grouping'], settings.DEFAULT_UNKNOWN)
+
+    def test_empty_params_do_not_make_http_requests(self):
+        ws = _FakeWebService(use_get_url=True)
+        meta = Metadata({'title': '', 'artist': '', 'album': '', 'albumartist': ''})
+        album = _FakeAlbum(ws, meta)
+
+        lastfmng.track_metadata_processor(album, meta, {}, None)
+        self.assertEqual(len(ws.calls), 0)
+        QtCore.QTimer.flush()
+        self.assertEqual(album._requests, 0)
+        self.assertEqual(album.finalized_count, 1)
+        self.assertEqual(meta['grouping'], settings.DEFAULT_UNKNOWN)
+
+    def test_overflow_extends_and_prepend_handles_missing_category(self):
+        ws = _FakeWebService(use_get_url=True)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        tagger = plugin.LastFMTagger(album, meta, None)
+
+        # Grouping limit=1, overflow=genre -> 'rock' goes to grouping, 'pop' overflows to genre
+        all_tags = [('rock', 100), ('pop', 80), ('indie rock', 90)]
+        tagger.filter_and_set_metadata('track', all_tags)
+        self.assertEqual(meta['grouping'], 'Rock')
+        self.assertEqual(meta.getall('genre'), ['Pop', 'Indie Rock'])
+
+        # Test prepend from upstream category and missing prepend category gracefully
+        class _PrependCategory(settings.Category):
+            def __init__(self, name, searchlist, prepend_src):
+                super().__init__(name, searchlist)
+                self._prepend_src = prepend_src
+
+            @property
+            def prepend(self):
+                return self._prepend_src
+
+        cat_a = _PrependCategory('grouping', ListSearchlist(['rock', 'metal']), 'missing_cat')
+        cat_b = _PrependCategory('genre', ListSearchlist(['indie rock']), 'grouping')
+        with mock.patch.object(settings, 'CATEGORIES', [cat_a, cat_b]):
+            meta2 = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+            tagger2 = plugin.LastFMTagger(album, meta2, None)
+            tagger2.filter_and_set_metadata(
+                'track', [('rock', 100), ('metal', 90), ('indie rock', 80)]
+            )
+            self.assertEqual(meta2['grouping'], 'Rock')
+            self.assertEqual(meta2.getall('genre'), ['Rock', 'Metal', 'Indie Rock'])
+
+    def test_cache_lru_eviction(self):
+        with mock.patch.object(plugin, 'MAX_CACHE_SIZE', 2):
+            plugin._cache_set(('k1',), [('rock', 100)])
+            plugin._cache_set(('k2',), [('pop', 90)])
+            # Access k1 so k2 becomes least recently used
+            self.assertEqual(plugin._cache_get(('k1',)), [('rock', 100)])
+            plugin._cache_set(('k3',), [('jazz', 80)])
+            self.assertIn(('k1',), plugin.CACHE)
+            self.assertIn(('k3',), plugin.CACHE)
+            self.assertNotIn(('k2',), plugin.CACHE)
+
+    def test_track_processor_does_not_load_album_tracks(self):
+        ws = _FakeWebService(use_get_url=True)
+        meta = Metadata({'title': 'Song 1', 'artist': 'Daft Punk', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        release = self._make_release_node()
+        t = plugin.LastFMTagger(album, meta, release, load_tracks=False)
+        self.assertEqual(t.tracks, [])
+        a = plugin.LastFMTagger(album, meta, release, load_tracks=True)
+        self.assertEqual(len(a.tracks), 2)
+
+
+class TestMixinsAndReadtags(unittest.TestCase):
+    def test_collect_unused_and_readtags_cli(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch('lastfmng.mixins.USER_PLUGIN_DIR', tmpdir):
+                ws = _FakeWebService(use_get_url=True)
+                meta = Metadata({'title': 'T', 'artist': 'A'})
+                album = _FakeAlbum(ws, meta)
+                tagger = plugin.LastFMTagger(album, meta, None)
+                tagger.toptags['track'] = [
+                    ('rock', 100),  # known tag -> ignored
+                    ('synthwave-xyz', 75),  # unknown -> saved
+                    ('vaporwave-xyz', 50),  # unknown -> saved
+                ]
+                tagger.collect_unused()
+                # Collect again to verify score accumulation
+                tagger.collect_unused()
+
+            db_path = os.path.join(tmpdir, 'lastfmng.db')
+            self.assertTrue(os.path.exists(db_path))
+
+            rows = readtags.read_top_tags(db_path, count=5)
+            self.assertEqual(rows, [('synthwave-xyz', 150), ('vaporwave-xyz', 100)])
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                exit_code = readtags.main(['1', '--db', db_path])
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(buf.getvalue().strip(), 'synthwave-xyz (150)')
+
+
+if __name__ == '__main__':
+    unittest.main()

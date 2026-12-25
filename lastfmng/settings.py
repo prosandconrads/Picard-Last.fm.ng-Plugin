@@ -1,4 +1,5 @@
 import os
+import re
 
 try:
     from configparser import ConfigParser, NoOptionError, NoSectionError
@@ -50,8 +51,13 @@ def get_user_config_path():
     return os.path.join(get_config_dir(), 'config.ini')
 
 
+def new_parser():
+    # No interpolation: a literal "%" in a tag name or separator is just text.
+    return ConfigParser(interpolation=None)
+
+
 def load_config(filenames):
-    cfg = ConfigParser()
+    cfg = new_parser()
     for filename in filenames:
         cfg = load_config_file(filename, cfg)
     return cfg
@@ -64,7 +70,7 @@ def load_config_file(filename, cfg=None):
         else os.path.join(get_config_dir(), filename)
     )
     if cfg is None:
-        cfg = ConfigParser()
+        cfg = new_parser()
 
     try:
         with open(full_path, encoding='utf-8') as fh:
@@ -83,6 +89,12 @@ def get_config(section, name, dtype=''):
     try:
         return getattr(config, f'get{dtype}')(section, name)
     except (NoSectionError, NoOptionError):
+        return None
+    except ValueError:
+        log.warning(
+            'Ignoring invalid %s value for [%s] %s: %r',
+            dtype or 'config', section, name, config.get(section, name),
+        )
         return None
 
 
@@ -300,7 +312,7 @@ def _discover_category_names(cfg):
 
 
 # Module-level settings initialized by reload_config()
-config = ConfigParser()
+config = new_parser()
 LASTFM_HOST = 'ws.audioscrobbler.com'
 LASTFM_PORT = 443
 LASTFM_KEY = ''
@@ -397,27 +409,140 @@ def reload_config(filenames=None):
             log.warning('Error in config reload listener', exc_info=True)
 
 
+_SECTION_RE = re.compile(r'^\s*\[([^\]]+)\]\s*$')
+_OPTION_RE = re.compile(r'^([^\s#;\[][^=:]*?)\s*[=:]')
+
+
+def update_ini_text(text, updates):
+    """
+    Apply ``{section: {option: value}}`` to the text of an INI file.
+
+    Only the affected option lines are touched: comments, blank lines, the
+    order of sections and every other option stay exactly as the user wrote
+    them. Missing options are appended to their section, missing sections to
+    the end of the file.
+    """
+    pending = {
+        section: {key.lower(): (key, str(value)) for key, value in options.items()}
+        for section, options in updates.items()
+    }
+    newline = '\r\n' if '\r\n' in text else '\n'
+    out = []
+    current = None
+    skip_continuation = False
+
+    def flush(section):
+        """Append options that were not present to the end of ``section``."""
+        remaining = pending.pop(section, None)
+        if not remaining:
+            return
+        tail = []
+        while out and not out[-1].strip():
+            tail.append(out.pop())
+        if out and not out[-1].endswith(('\n', '\r')):
+            out[-1] += newline
+        for key, value in remaining.values():
+            out.append(f'{key} = {value}{newline}')
+        out.extend(reversed(tail))
+
+    for line in text.splitlines(keepends=True):
+        if skip_continuation:
+            # drop the continuation lines of a multi-line value just replaced
+            if line[:1] in (' ', '\t') and line.strip():
+                continue
+            skip_continuation = False
+
+        section_match = _SECTION_RE.match(line)
+        if section_match:
+            flush(current)
+            current = section_match.group(1).strip()
+            out.append(line)
+            continue
+
+        option_match = _OPTION_RE.match(line)
+        if option_match and current in pending:
+            key = option_match.group(1).strip().lower()
+            if key in pending[current]:
+                _, value = pending[current].pop(key)
+                ending = line[len(line.rstrip('\r\n')):] or newline
+                out.append(f'{option_match.group(1).strip()} = {value}{ending}')
+                skip_continuation = True
+                continue
+        out.append(line)
+
+    flush(current)
+    for section in list(pending):
+        if not pending[section]:
+            continue
+        if out and not out[-1].endswith(('\n', '\r')):
+            out[-1] += newline
+        if out and out[-1].strip():
+            out.append(newline)
+        out.append(f'[{section}]{newline}')
+        flush(section)
+
+    return ''.join(out)
+
+
+def effective_value(section, option):
+    """Current raw value of an option, following the category-defaults fallback."""
+    value = get_config(section, option)
+    if value is None and section.startswith('category-'):
+        value = get_config('category-defaults', option)
+    return value
+
+
+def _same_value(current, new):
+    if current is None:
+        return False
+    current, new = current.strip(), str(new).strip()
+    if current == new:
+        return True
+    states = ConfigParser.BOOLEAN_STATES
+    if current.lower() in states and new.lower() in states:
+        return states[current.lower()] == states[new.lower()]
+    return False
+
+
+def changed_only(updates):
+    """Reduce ``{section: {option: value}}`` to the values that differ from now."""
+    changed = {}
+    for section, options in updates.items():
+        for key, value in options.items():
+            if not _same_value(effective_value(section, key), value):
+                changed.setdefault(section, {})[key] = value
+    return changed
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding='utf-8', newline='') as fh:
+            return fh.read(), 'utf-8'
+    except UnicodeDecodeError:
+        with open(path, encoding='latin_1', newline='') as fh:
+            return fh.read(), 'latin_1'
+
+
 def save_user_config(updates, path=None):
     """
     Persist a dict of ``{section: {option: value}}`` into ``config.ini``
     and immediately reload active configuration.
+
+    The file is edited in place, so hand-written comments and settings that
+    are not part of ``updates`` are preserved.
     """
     user_path = path or get_user_config_path()
-    user_cfg = ConfigParser()
+    text, encoding = '', 'utf-8'
     if os.path.exists(user_path):
-        load_config_file(user_path, user_cfg)
+        text, encoding = _read_text(user_path)
 
-    for section, options in updates.items():
-        if not user_cfg.has_section(section):
-            user_cfg.add_section(section)
-        for key, value in options.items():
-            user_cfg.set(section, key, str(value))
-
-    parent = os.path.dirname(user_path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(user_path, 'w', encoding='utf-8') as fh:
-        user_cfg.write(fh)
+    new_text = update_ini_text(text, updates)
+    if new_text != text:
+        parent = os.path.dirname(user_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(user_path, 'w', encoding=encoding, newline='') as fh:
+            fh.write(new_text)
 
     if path is None:
         reload_config()

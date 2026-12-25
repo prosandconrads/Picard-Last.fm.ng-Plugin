@@ -36,6 +36,7 @@ class TagCache:
         self.ttl_days = ttl_days
         self.memory = OrderedDict()
         self._initialized_db = None
+        self._pruned = False
 
     def configure(self, disk_enabled=None, ttl_days=None, db_path=None):
         if disk_enabled is not None:
@@ -135,6 +136,12 @@ class TagCache:
         parent = os.path.dirname(db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
+
+        if not self._pruned:
+            # Expired rows are otherwise only removed when the same key is
+            # looked up again, so the file would grow without bound.
+            self._pruned = True
+            self.prune_expired()
 
         serialized = self._serialize_key(key)
         payload = json.dumps(tags, ensure_ascii=False, separators=(',', ':'))

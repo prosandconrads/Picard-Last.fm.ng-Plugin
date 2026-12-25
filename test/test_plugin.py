@@ -1,6 +1,8 @@
 import configparser
+import importlib.util
 import io
 import os
+import re
 import sys
 import tempfile
 import time
@@ -126,16 +128,6 @@ def _install_picard_and_qt_stubs():
         picard_mbjson.track_to_metadata = _track_to_metadata
         picard_script.register_script_function = lambda fn, name=None: fn
 
-        def _build_qurl(host, port=80, path=None, queryargs=None):
-            return types.SimpleNamespace(
-                host=host,
-                port=port,
-                path=path,
-                queryargs=dict(queryargs or {}),
-            )
-
-        picard_util.build_qurl = _build_qurl
-
         picard_ratecontrol.minimum_delays = {}
         picard_ratecontrol.set_minimum_delay = (
             lambda hostkey, delay: picard_ratecontrol.minimum_delays.__setitem__(hostkey, delay)
@@ -222,6 +214,72 @@ class _FakeAlbum:
 
     def _finalize_loading(self, error):
         self.finalized_count += 1
+
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+TOPTAGS = {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'house', 'count': 80}]}}
+
+
+class _FakeV3Album:
+    """Mirrors the parts of Picard 3's Album the plugin relies on."""
+
+    def __init__(self, metadata=None, auto_resume=True):
+        self._requests = 0
+        self._new_metadata = metadata or Metadata()
+        self._pending_tasks = {}
+        self.loaded = False
+        self.finalized_count = 0
+        self.max_pending = 0
+        if auto_resume:
+            # Picard 3.0.3+ resumes loading itself (PICARD-3513)
+            self.try_finalize_loading = self._try_finalize_loading
+
+    def has_critical_tasks(self):
+        return bool(self._pending_tasks)
+
+    def _try_finalize_loading(self):
+        if not self.loaded and not self.has_critical_tasks():
+            self._finalize_loading(None)
+
+    def _finalize_loading(self, error):
+        self.finalized_count += 1
+        self.loaded = True
+
+
+class _FakeV3Api:
+    """Mirrors Picard 3's PluginApi task handling (ids are prefixed per plugin)."""
+
+    plugin_id = 'last_fm_ng'
+
+    def __init__(self, webservice):
+        self.web_service = webservice
+        self.track_processors = []
+        self.album_processors = []
+        self.script_functions = []
+        self.blocking_flags = []
+        self.completed = []
+
+    def register_track_metadata_processor(self, fn):
+        self.track_processors.append(fn)
+
+    def register_album_metadata_processor(self, fn):
+        self.album_processors.append(fn)
+
+    def register_script_function(self, fn, name=None):
+        self.script_functions.append((fn, name))
+
+    def add_album_task(self, album, task_id, description, timeout=None,
+                       request_factory=None, blocking=False):
+        self.blocking_flags.append(blocking)
+        album._pending_tasks[f'{self.plugin_id}_{task_id}'] = description
+        album.max_pending = max(album.max_pending, len(album._pending_tasks))
+
+    def complete_album_task(self, album, task_id):
+        self.completed.append(task_id)
+        album._pending_tasks.pop(f'{self.plugin_id}_{task_id}')
+        if hasattr(album, 'try_finalize_loading'):
+            album.try_finalize_loading()
 
 
 class TestSearchlists(unittest.TestCase):
@@ -496,7 +554,9 @@ class TestResponseParsing(unittest.TestCase):
         }
         tags, should_cache = plugin.parse_toptags_response(data, None, 0)
         self.assertTrue(should_cache)
-        self.assertEqual(tags, [('hip-hop', 100), ('jazz', 65)])
+        # raw: lowercased, but neither translated nor score-filtered yet
+        self.assertEqual(tags, [('hip hop', 100), ('zero-tag', 0), ('jazz', 65)])
+        self.assertEqual(plugin.normalize_toptags(tags), [('hip-hop', 100), ('jazz', 65)])
 
         single = {'toptags': {'tag': {'name': 'Rock', 'count': 90}}}
         tags2, should_cache2 = plugin.parse_toptags_response(single, None, 0)
@@ -552,7 +612,8 @@ class TestResponseParsing(unittest.TestCase):
         )
         tags, should_cache = plugin.parse_toptags_response(xml_ok, None, 0)
         self.assertTrue(should_cache)
-        self.assertEqual(tags, [('trip-hop', 80)])
+        self.assertEqual(tags, [('trip hop', 80), ('noise', 0)])
+        self.assertEqual(plugin.normalize_toptags(tags), [('trip-hop', 80)])
 
         xml_err6 = _node(
             lfm=[
@@ -622,7 +683,8 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
         for call_type, kwargs in ws.calls:
             self.assertEqual(call_type, 'get_url')
             self.assertEqual(kwargs['parse_response_type'], 'json')
-            qargs = kwargs['url'].queryargs
+            self.assertEqual(kwargs['url'], 'https://ws.audioscrobbler.com/2.0/')
+            qargs = kwargs['queryargs']
             self.assertEqual(qargs['format'], 'json')
             method = qargs['method']
             kwargs['handler'](responses[method], None, 0)
@@ -816,10 +878,72 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
                 ]
             }
         }
-        with mock.patch.object(settings, 'MIN_SCORE', 25):
-            tags, should_cache = plugin.parse_toptags_response(data, None, 0)
+        tags, should_cache = plugin.parse_toptags_response(data, None, 0)
         self.assertTrue(should_cache)
-        self.assertEqual(tags, [('rock', 80)])
+        with mock.patch.object(settings, 'MIN_SCORE', 25):
+            self.assertEqual(plugin.normalize_toptags(tags), [('rock', 80)])
+
+    def test_cached_tags_follow_later_config_changes(self):
+        """min_score and translations must apply to entries cached earlier."""
+        ws = _FakeWebService(use_get_url=True)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        lastfmng.track_metadata_processor(album, meta, {}, None)
+        for _, kwargs in ws.calls:
+            kwargs['handler'](
+                {'toptags': {'tag': [{'name': 'Rock', 'count': 100}, {'name': 'Hip Hop', 'count': 60}]}},
+                None, 0,
+            )
+        # what was fetched is cached as Last.fm reported it
+        self.assertTrue(all(('hip hop', 60) in tags for tags in plugin.CACHE.values()))
+        self.assertIn('Hip-Hop', meta.getall('genre'))
+
+        # raise min_score afterwards: the cached "hip hop" (60) must drop out
+        ws.calls.clear()
+        meta2 = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album2 = _FakeAlbum(ws, meta2)
+        with mock.patch.object(settings, 'MIN_SCORE', 70):
+            lastfmng.track_metadata_processor(album2, meta2, {}, None)
+            QtCore.QTimer.flush()
+        self.assertEqual(len(ws.calls), 0)
+        self.assertEqual(meta2['grouping'], 'Rock')
+        self.assertNotIn('Hip-Hop', meta2.getall('genre'))
+
+    def test_query_values_are_encoded_for_lastfm(self):
+        enc = plugin.encode_query_value
+        self.assertEqual(enc('Simon & Garfunkel'), 'Simon%20%26%20Garfunkel')
+        self.assertEqual(enc('AC/DC'), 'AC%2FDC')
+        self.assertEqual(enc('Sigur R\u00f3s'), 'Sigur%20R%C3%B3s')
+        self.assertEqual(enc('100%'), '100%25')
+        self.assertEqual(enc('#1 Crush'), '%231%20Crush')
+        # Last.fm reads "+" and "%2B" as a space: a real plus is double-encoded
+        self.assertEqual(enc('Florence + the Machine'), 'Florence%20%252B%20the%20Machine')
+        self.assertEqual(enc('+44'), '%252B44')
+
+        for use_get_url in (True, False):
+            ws = _FakeWebService(use_get_url=use_get_url)
+            meta = Metadata({'title': '1+1', 'artist': 'Florence + the Machine', 'tracknumber': '1'})
+            lastfmng.track_metadata_processor(_FakeAlbum(ws, meta), meta, {}, None)
+            sent = {kw['queryargs']['method']: kw['queryargs'] for _, kw in ws.calls}
+            self.assertEqual(sent['artist.gettoptags']['artist'], 'Florence%20%252B%20the%20Machine')
+            self.assertEqual(sent['track.gettoptags']['track'], '1%252B1')
+            plugin.PENDING.clear()
+
+    def test_failing_handler_never_leaves_album_loading(self):
+        ws = _FakeWebService(use_get_url=True)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeAlbum(ws, meta)
+        tagger = plugin.LastFMTagger(album, meta, None)
+
+        def boom():
+            raise RuntimeError('broken category config')
+
+        tagger.before_finalize.append(boom)
+        tagger.request_artist_toptags()
+        for _, kwargs in ws.calls:
+            kwargs['handler'](TOPTAGS, None, 0)   # must not raise into Qt
+        self.assertEqual(album._requests, 0)
+        self.assertEqual(album.finalized_count, 1)
 
     def test_cache_lru_eviction(self):
         with mock.patch.object(plugin, 'MAX_CACHE_SIZE', 2):
@@ -911,6 +1035,84 @@ class TestCustomConfigAndReload(unittest.TestCase):
                 created = options.ensure_user_config_file()
                 self.assertTrue(os.path.exists(created))
 
+    def test_saving_keeps_comments_and_untouched_settings(self):
+        original = (
+            '; my notes\r\n'
+            '[global]\r\n'
+            '# personal key\r\n'
+            'LastFM_Key = abc123\r\n'
+            'exclude = seen live,\r\n'
+            '          favorites\r\n'
+            '\r\n'
+            '[translations]\r\n'
+            'synth pop = synthpop\r\n'
+        )
+        updated = settings.update_ini_text(original, {
+            'global': {'lastfm_key': 'newkey', 'exclude': 'live', 'min_score': 5},
+            'category-mood': {'enabled': 'False'},
+        })
+        self.assertEqual(updated, (
+            '; my notes\r\n'
+            '[global]\r\n'
+            '# personal key\r\n'
+            'LastFM_Key = newkey\r\n'
+            'exclude = live\r\n'
+            'min_score = 5\r\n'
+            '\r\n'
+            '[translations]\r\n'
+            'synth pop = synthpop\r\n'
+            '\r\n'
+            '[category-mood]\r\n'
+            'enabled = False\r\n'
+        ))
+        # applying the same values again changes nothing
+        self.assertEqual(settings.update_ini_text(updated, {'global': {'min_score': 5}}), updated)
+        # and the result is still a valid config
+        parsed = settings.new_parser()
+        parsed.read_string(updated)
+        self.assertEqual(parsed.get('global', 'lastfm_key'), 'newkey')
+        self.assertEqual(parsed.get('global', 'exclude'), 'live')
+
+    def test_only_changed_options_are_saved(self):
+        current = options.build_config_updates(
+            lastfm_key=settings.LASTFM_KEY,
+            ignore_feat_artists=settings.ENABLE_IGNORE_FEAT_ARTISTS,
+            soundtrack_is_no_genre=settings.get_config('global', 'soundtrack_is_no_genre', 'boolean'),
+            default_unknown=settings.DEFAULT_UNKNOWN,
+            min_score=settings.MIN_SCORE,
+            default_mode='replace',
+            cache_enabled=settings.CACHE_ENABLED,
+            cache_ttl_days=settings.CACHE_TTL_DAYS,
+            category_states={c.name: c.is_enabled for c in settings.CATEGORIES},
+        )
+        # an untouched options page must not write anything at all
+        self.assertEqual(settings.changed_only(current), {})
+
+        current['global']['min_score'] = '9'
+        current['category-year']['enabled'] = 'True'
+        self.assertEqual(settings.changed_only(current), {
+            'global': {'min_score': '9'},
+            'category-year': {'enabled': 'True'},
+        })
+
+    def test_percent_signs_and_bad_numbers_do_not_break_tagging(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_ini = os.path.join(tmpdir, 'custom.ini')
+            with open(custom_ini, 'w', encoding='utf-8') as fh:
+                fh.write(
+                    '[global]\n'
+                    'default_unknown = 100% unknown\n'
+                    '[category-genre]\n'
+                    'limit = lots\n'
+                    '[translations]\n'
+                    'hundred percent = 100% pure\n'
+                )
+            settings.reload_config(['defaults.ini', custom_ini])
+            self.assertEqual(settings.DEFAULT_UNKNOWN, '100% unknown')
+            self.assertEqual(settings.translate_tag('hundred percent'), '100% pure')
+            genre = {c.name: c for c in settings.CATEGORIES}['genre']
+            self.assertEqual(genre.limit, 4)   # falls back instead of raising
+
 
 class TestPersistentTagCache(unittest.TestCase):
     def test_disk_persistence_ttl_prune_and_clear(self):
@@ -943,6 +1145,20 @@ class TestPersistentTagCache(unittest.TestCase):
             cache3.clear(clear_disk=True)
             self.assertEqual(cache3.stats(), (0, 0))
 
+    def test_expired_rows_are_pruned_on_first_write_of_a_session(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, 'cache.db')
+            old = TagCache(max_size=10, db_path=db_path, disk_enabled=True, ttl_days=1)
+            with mock.patch('lastfmng.cache.time.time', return_value=time.time() - 5 * 86400):
+                old.set(('stale-1',), [('rock', 1)])
+                old.set(('stale-2',), [('pop', 1)])
+            self.assertEqual(old.stats()[1], 2)
+
+            # a new session that never asks for the stale keys again
+            fresh = TagCache(max_size=10, db_path=db_path, disk_enabled=True, ttl_days=1)
+            fresh.set(('new',), [('jazz', 1)])
+            self.assertEqual(fresh.stats()[1], 1)
+
 
 class TestPicardV3Support(unittest.TestCase):
     def setUp(self):
@@ -961,70 +1177,154 @@ class TestPicardV3Support(unittest.TestCase):
     def test_manifest_toml_is_valid(self):
         if tomllib is None:
             self.skipTest('tomllib requires Python 3.11+')
-        manifest_path = os.path.join(os.path.dirname(lastfmng.__file__), 'MANIFEST.toml')
-        with open(manifest_path, 'rb') as fh:
+        # Picard 3 clones the repository and reads MANIFEST.toml from its root
+        with open(os.path.join(REPO_ROOT, 'MANIFEST.toml'), 'rb') as fh:
             manifest = tomllib.load(fh)
         self.assertEqual(manifest['name'], 'Last.fm.ng')
         self.assertIn('3.0', manifest['api'])
-        self.assertTrue(manifest['uuid'])
         self.assertTrue(manifest['authors'])
         self.assertEqual(manifest['version'], lastfmng.PLUGIN_VERSION)
+        # same rules as picard.plugin3.validator (it rejects anything else)
+        self.assertRegex(
+            manifest['uuid'],
+            re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
+        )
+        self.assertLessEqual(len(manifest['description']), 200)
+        self.assertLessEqual(len(manifest.get('long_description', '')), 2000)
+        self.assertNotRegex(manifest.get('long_description', ''), r'<[^>]+>')
+        self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, 'lastfmng', 'MANIFEST.toml')))
 
-    def test_enable_and_v3_album_task_lifecycle(self):
-        ws = _FakeWebService(use_get_url=True)
+    def test_repository_root_loads_like_a_picard3_plugin(self):
+        """Load the repository root the way picard.plugin3.plugin.Plugin does."""
+        module_name = 'picard.plugins.last_fm_ng_test'
+        spec = importlib.util.spec_from_file_location(
+            module_name, os.path.join(REPO_ROOT, '__init__.py')
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+            self.assertTrue(callable(module.enable))
+            self.assertTrue(callable(module.disable))
+            self.assertEqual(module.enable.__module__, module_name + '.lastfmng')
+            self.assertIsNone(module.disable())
+        finally:
+            for name in [n for n in sys.modules if n.startswith(module_name)]:
+                del sys.modules[name]
 
-        class _FakeV3Api:
-            def __init__(self):
-                self.web_service = ws
-                self.track_processors = []
-                self.album_processors = []
-                self.script_functions = []
-                self.active_tasks = set()
-                self.completed_tasks = set()
-
-            def register_track_metadata_processor(self, fn):
-                self.track_processors.append(fn)
-
-            def register_album_metadata_processor(self, fn):
-                self.album_processors.append(fn)
-
-            def register_script_function(self, fn, name=None):
-                self.script_functions.append((fn, name))
-
-            def add_album_task(self, album, task_id, description):
-                self.active_tasks.add(task_id)
-
-            def complete_album_task(self, album, task_id):
-                self.active_tasks.discard(task_id)
-                self.completed_tasks.add(task_id)
-
-        api = _FakeV3Api()
+    def _enable(self, ws):
+        api = _FakeV3Api(ws)
         lastfmng.enable(api)
+        return api
+
+    def test_enable_registers_everything(self):
+        api = self._enable(_FakeWebService())
         self.assertEqual(len(api.track_processors), 1)
         self.assertEqual(len(api.album_processors), 1)
         self.assertEqual(api.script_functions[0][1], 'set2')
+        self.assertIsNone(lastfmng.disable())
 
+    def test_track_processor_receives_track_and_blocks_album(self):
+        """Picard 3 passes the Track (not the Album) to track processors."""
+        ws = _FakeWebService()
+        api = self._enable(ws)
         meta = Metadata({'title': 'Around the World', 'artist': 'Daft Punk', 'tracknumber': '1'})
-        album = _FakeAlbum(ws, meta)
-        api.track_processors[0](api, album, meta, {}, None)
+        album = _FakeV3Album(meta)
+        track = types.SimpleNamespace(album=album, metadata=meta)
 
-        # V3 uses add_album_task instead of mutating album._requests
-        self.assertEqual(album._requests, 0)
-        self.assertEqual(len(api.active_tasks), 2)
+        api.track_processors[0](api, track, meta, {}, None)
+
+        # one blocking task holds the album while both requests are open
         self.assertEqual(len(ws.calls), 2)
+        self.assertEqual(api.blocking_flags, [True])
+        self.assertEqual(len(album._pending_tasks), 1)
+        self.assertEqual(album._requests, 0)   # deprecated counter untouched
 
-        for _, kwargs in ws.calls:
-            kwargs['handler'](
-                {'toptags': {'tag': [{'name': 'electronic', 'count': 100}, {'name': 'house', 'count': 80}]}},
-                None,
-                0,
-            )
+        ws.calls[0][1]['handler'](TOPTAGS, None, 0)
+        self.assertEqual(len(album._pending_tasks), 1)
+        self.assertEqual(album.finalized_count, 0)
+        self.assertEqual(meta['grouping'], '')   # nothing written yet
 
-        self.assertEqual(len(api.active_tasks), 0)
-        self.assertEqual(len(api.completed_tasks), 2)
+        ws.calls[1][1]['handler'](TOPTAGS, None, 0)
+        self.assertEqual(len(album._pending_tasks), 0)
+        self.assertEqual(album.finalized_count, 1)
+        # tags are in place before Picard finalizes the album
         self.assertEqual(meta['grouping'], 'Electronic')
         self.assertIn('House', meta.getall('genre'))
-        self.assertIsNone(lastfmng.disable(api))
+
+    def test_album_processor_blocks_until_all_tags_arrived(self):
+        ws = _FakeWebService()
+        api = self._enable(ws)
+        meta = Metadata({'album': 'Discovery', 'albumartist': 'Daft Punk'})
+        album = _FakeV3Album(meta)
+        release = {'media': [{'position': 1, 'tracks': [
+            {'recording': {'id': 'r1'}, 'title': 'Song 1', 'artist': 'Daft Punk', 'number': 1},
+            {'recording': {'id': 'r2'}, 'title': 'Song 2', 'artist': 'Daft Punk', 'number': 2},
+        ]}]}
+        api.album_processors[0](api, album, meta, release)
+        self.assertEqual(len(ws.calls), 4)
+        for _, kwargs in ws.calls:
+            self.assertEqual(album.finalized_count, 0)
+            kwargs['handler'](TOPTAGS, None, 0)
+        self.assertEqual(album.finalized_count, 1)
+        self.assertEqual(album.max_pending, 1)
+        self.assertEqual(meta['albumgrouping'], 'Electronic')
+
+    def test_long_running_task_is_renewed(self):
+        """Picard drops blocking tasks after 30s; ours restarts on progress."""
+        ws = _FakeWebService()
+        api = self._enable(ws)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeV3Album(meta)
+        with mock.patch.object(plugin, 'TASK_RENEW_SECONDS', 0):
+            api.track_processors[0](api, types.SimpleNamespace(album=album), meta, {}, None)
+            first = list(album._pending_tasks)
+            ws.calls[0][1]['handler'](TOPTAGS, None, 0)
+            renewed = list(album._pending_tasks)
+            self.assertEqual(len(renewed), 1)
+            self.assertNotEqual(first, renewed)
+            self.assertEqual(album.finalized_count, 0)   # never unblocked in between
+            ws.calls[1][1]['handler'](TOPTAGS, None, 0)
+        self.assertEqual(album._pending_tasks, {})
+        self.assertEqual(album.finalized_count, 1)
+        self.assertEqual(api.blocking_flags, [True, True])
+
+    def test_album_resumes_on_picard_30_without_auto_resume(self):
+        """Picard 3.0.0-3.0.2 do not resume loading after a blocking task."""
+        ws = _FakeWebService()
+        api = self._enable(ws)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeV3Album(meta, auto_resume=False)
+        api.track_processors[0](api, types.SimpleNamespace(album=album), meta, {}, None)
+        for _, kwargs in ws.calls:
+            kwargs['handler'](TOPTAGS, None, 0)
+        self.assertEqual(album.finalized_count, 1)
+        self.assertTrue(album.loaded)
+
+    def test_removed_album_is_left_alone(self):
+        ws = _FakeWebService()
+        api = self._enable(ws)
+        meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
+        album = _FakeV3Album(meta, auto_resume=False)
+        api.track_processors[0](api, types.SimpleNamespace(album=album), meta, {}, None)
+        album._pending_tasks.clear()   # what Album.cancel_tasks() does on removal
+        for _, kwargs in ws.calls:
+            kwargs['handler'](TOPTAGS, None, 0)
+        self.assertEqual(api.completed, [])
+        self.assertEqual(album.finalized_count, 0)
+
+
+class TestPicard2Registration(unittest.TestCase):
+    def test_submodule_objects_are_registered_under_the_plugin_name(self):
+        """
+        Picard 2 activates only what is filed under the plugin's own module
+        name; objects from submodules must be re-homed or they are ignored.
+        """
+        self.assertEqual(func_set2.__module__, 'lastfmng')
+        self.assertEqual(lastfmng.track_metadata_processor.__module__, 'lastfmng')
+        self.assertEqual(lastfmng.album_metadata_processor.__module__, 'lastfmng')
+        if options.LastFMOptionsPage is not None:
+            self.assertEqual(options.LastFMOptionsPage.__module__, 'lastfmng')
 
 
 class TestMixinsAndReadtags(unittest.TestCase):

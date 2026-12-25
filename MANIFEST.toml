@@ -1,0 +1,24 @@
+uuid = "84d5f79d-07ab-4755-95f1-c62b2532c196"
+name = "Last.fm.ng"
+authors = ["Florian Demmer"]
+version = "2.0.5"
+api = ["3.0"]
+license = "GPL-3.0-or-later"
+license_url = "https://opensource.org/licenses/GPL-3.0"
+homepage = "https://github.com/fdemmer/Picard-Last.fm.ng-Plugin"
+categories = ["metadata"]
+description = "Tag genre, grouping, mood and more from Last.fm tags, with INI-configurable categories, weighted album/track scoring and a persistent tag cache."
+long_description = """
+Looks up the Last.fm top tags of each album, track and artist and sorts them
+into configurable categories such as grouping, genre, mood, occasion, country,
+city and decade.
+
+- Consistent per-album tags (`albumgrouping`, `albumgenre`) for naming scripts
+- Per-track tags weighted from track and artist tags
+- Searchlists, translations, thresholds and limits configurable per category
+- Write modes per category: replace, append or fill only empty tags
+- Persistent tag cache to speed up re-tagging
+
+Settings are under Options > Plugins > Last.fm.ng. Advanced configuration
+is done in `config.ini` next to the plugin's `defaults.ini`.
+"""

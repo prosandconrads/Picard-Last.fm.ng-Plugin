@@ -11,7 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        exclude:
+          # Python 3.9 is end-of-life and no longer provided for ubuntu-latest
+          # (setup-python fails there); it is still covered on Windows.
+          - os: ubuntu-latest
+            python-version: '3.9'
 
     runs-on: ${{ matrix.os }}
 
@@ -24,12 +29,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Byte-compile check (strict warnings)
-        run: python -W error -m compileall -q lastfmng test
+        run: python -W error -m compileall -q lastfmng test __init__.py
 
-      - name: Validate Picard 3 MANIFEST.toml
-        if: matrix.python-version != '3.9' && matrix.python-version != '3.10'
-        run: |
-          python -c "import tomllib, pathlib; data = tomllib.loads(pathlib.Path('lastfmng/MANIFEST.toml').read_text(encoding='utf-8')); assert data['name'] == 'Last.fm.ng' and '3.0' in data['api']"
-
+      # MANIFEST.toml (repository root, as Picard 3 expects) is validated by
+      # the unit tests: name, API version, UUID v4 and description limits.
       - name: Run unit tests
         run: python -W error -m unittest discover -s test -v

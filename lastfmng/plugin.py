@@ -1,24 +1,17 @@
 from functools import partial
 import itertools
+import time
 import traceback
-
-try:
-    from PyQt5 import QtCore, QtNetwork
-except ImportError:
-    from PyQt6 import QtCore, QtNetwork
+from urllib.parse import quote
 
 from picard import log
 from picard.mbjson import medium_to_metadata, track_to_metadata
 from picard.metadata import Metadata
 from picard.track import Track
 
-try:
-    from picard.util import build_qurl
-except ImportError:
-    build_qurl = None
-
 from . import settings
 from .cache import TagCache
+from .compat import QtCore, QtNetwork
 from .helpers.tags import apply_tag_weight, join_tags, strip_feat_artist
 from .mixins import CollectUnusedMixin, DebugMixin
 from .settings import translate_tag
@@ -43,6 +36,9 @@ PENDING = {}
 
 # Monotonic sequence for Picard 3 album task IDs
 _TASK_SEQ = itertools.count(1)
+
+# Picard 3 drops a blocking album task after 30 seconds; renew it well before
+TASK_RENEW_SECONDS = 10
 
 # Last.fm API error codes representing permanent "not found" / invalid resource
 _PERMANENT_NOT_FOUND_ERRORS = {6, '6'}
@@ -97,6 +93,25 @@ def _build_api_url():
     )
 
 
+def encode_query_value(value):
+    """
+    Percent-encode a query value for the Last.fm API.
+
+    Picard's webservice expects query arguments to be encoded by the caller;
+    raw values are passed through with only minimal fix-ups, so a ``+`` would
+    reach Last.fm unencoded and be read as a space.
+
+    Last.fm additionally decodes ``+`` to a space even when it arrives as
+    ``%2B``, so a literal plus sign (``Florence + the Machine``, ``+44``) has
+    to be double-encoded to survive.
+    """
+    return quote(str(value), safe='').replace('%2B', '%252B')
+
+
+def encode_query_args(params):
+    return {key: encode_query_value(value) for key, value in params.items()}
+
+
 def _has_required_params(params):
     method = params.get('method', '')
     required = _REQUIRED_PARAMS.get(method, ())
@@ -135,19 +150,37 @@ def _merge_unique_values(existing, new_values):
     return merged
 
 
+def normalize_toptags(tags):
+    """
+    Apply the configured translations and minimum score to raw toptags.
+
+    This runs every time tags are used (not when they are cached), so edits to
+    ``[translations]`` or ``min_score`` take effect immediately, including for
+    entries that were stored in the disk cache earlier.
+    """
+    score_threshold = settings.MIN_SCORE
+    normalized = []
+    for name, score in tags:
+        if score < score_threshold:
+            continue
+        name = translate_tag(name)
+        if name:
+            normalized.append((name, score))
+    return normalized
+
+
 def parse_toptags_response(data, response, error, cache_key=None):
     """
     Parse a Last.fm gettoptags response (JSON dict or Picard XmlNode).
 
-    Returns a tuple ``(tags, should_cache)`` where ``tags`` is a list of
-    ``(name, score)`` tuples and ``should_cache`` indicates whether the result
-    may safely be stored in CACHE.
+    Returns a tuple ``(tags, should_cache)`` where ``tags`` is a list of raw
+    ``(lowercase name, score)`` tuples exactly as Last.fm reported them (see
+    ``normalize_toptags`` for translations and the minimum score) and
+    ``should_cache`` indicates whether the result may safely be stored in CACHE.
     """
     if error:
         log.warning('error response (%s): %s', error, _format_error_data(data))
         return [], False
-
-    score_threshold = settings.MIN_SCORE
 
     if isinstance(data, dict):
         if 'error' in data:
@@ -176,12 +209,12 @@ def parse_toptags_response(data, response, error, cache_key=None):
             raw_name = tag.get('name')
             if not raw_name:
                 continue
-            name = translate_tag(str(raw_name).strip().lower())
+            name = str(raw_name).strip().lower()
             try:
                 score = int(tag.get('count', 0))
             except (TypeError, ValueError):
                 continue
-            if name and score >= score_threshold:
+            if name:
                 parsed.append((name, score))
         return parsed, True
 
@@ -212,11 +245,10 @@ def parse_toptags_response(data, response, error, cache_key=None):
     for tag in getattr(toptags_nodes[0], 'tag', []):
         try:
             name = tag.name[0].text.strip().lower()
-            name = translate_tag(name)
             score = int(tag.count[0].text.strip())
         except (AttributeError, IndexError, TypeError, ValueError):
             continue
-        if name and score >= score_threshold:
+        if name:
             parsed.append((name, score))
     return parsed, True
 
@@ -447,6 +479,10 @@ class LastFmMixin:
         # list of functions that are called before finalizing the album data
         self.before_finalize = []
 
+        # Picard 3: id of the blocking album task held while requests are open
+        self._task_id = None
+        self._task_started = 0.0
+
     def _use_v3_tasks(self):
         return (
             self.api is not None
@@ -457,15 +493,68 @@ class LastFmMixin:
     def _begin_request(self):
         self.requests += 1
         if self._use_v3_tasks():
-            task_id = f'lastfmng_{id(self)}_{next(_TASK_SEQ)}'
-            self.api.add_album_task(
-                self.album,
-                task_id,
-                'Fetching Last.fm tags',
-            )
-            return task_id
+            if self._task_id is None:
+                self._task_id = self._add_album_task()
+            return
         self.album._requests += 1  # noqa
-        return None
+
+    def _add_album_task(self):
+        """
+        Hold the album in its loading state until the Last.fm tags are in.
+
+        The task has to be blocking: Picard runs the tagger scripts and copies
+        the metadata to the files when the album finishes loading, so tags
+        written after that point would not be used for naming or saving.
+        """
+        task_id = f'lastfmng_{next(_TASK_SEQ)}'
+        self.api.add_album_task(
+            self.album,
+            task_id,
+            'Fetching Last.fm tags',
+            blocking=True,
+        )
+        self._task_started = time.monotonic()
+        return task_id
+
+    def _task_is_pending(self, task_id):
+        """False if Picard dropped the task (album removed, timed out)."""
+        pending = getattr(self.album, '_pending_tasks', None)
+        if pending is None:
+            return True
+        plugin_id = getattr(self.api, 'plugin_id', None)
+        return plugin_id is None or f'{plugin_id}_{task_id}' in pending
+
+    def _release_album_task(self):
+        """
+        Called for every finished request on Picard 3.
+
+        Picard caps a blocking task at 30 seconds, which a large release can
+        exceed. While requests are still open, a task that is getting old is
+        therefore swapped for a fresh one, so the cap counts from the latest
+        response instead of from the first request.
+        """
+        task_id = self._task_id
+        if task_id is None:
+            return
+        if not self._task_is_pending(task_id):
+            # the album was removed or reloaded; nothing left to hold or resume
+            self._task_id = None
+            return
+
+        if self.requests > 0:
+            if time.monotonic() - self._task_started >= TASK_RENEW_SECONDS:
+                self._task_id = self._add_album_task()
+                self.api.complete_album_task(self.album, task_id)
+            return
+
+        self._task_id = None
+        self.api.complete_album_task(self.album, task_id)
+        if not hasattr(self.album, 'try_finalize_loading'):
+            # Picard 3.0.0-3.0.2 (PICARD-3513): completing a blocking task
+            # does not resume loading, the album would stay "loading" forever.
+            if not self.album.loaded and not self.album.has_critical_tasks():
+                log.info('FIN')
+                self.album._finalize_loading(None)  # noqa
 
     def _get_webservice(self):
         if self.api is not None and hasattr(self.api, 'web_service'):
@@ -477,15 +566,15 @@ class LastFmMixin:
 
     def _apply_toptags(self, tagtype, tags):
         if tags:
-            self.toptags[tagtype].extend(tags)
+            self.toptags[tagtype].extend(normalize_toptags(tags))
 
     def _schedule_local_result(self, tagtype, tags):
         """
         Schedule a cached or empty result on the Qt event loop so request
         counting and album finalization behave identically to network requests.
         """
-        task_id = self._begin_request()
-        callback = self.finished(partial(self._apply_toptags, tagtype, tags), task_id)
+        self._begin_request()
+        callback = self.finished(partial(self._apply_toptags, tagtype, tags))
         QtCore.QTimer.singleShot(0, callback)
 
     def dispatch(self, tagtype, params):
@@ -507,8 +596,8 @@ class LastFmMixin:
             self._schedule_local_result(tagtype, cached)
             return
 
-        task_id = self._begin_request()
-        waiter = self.finished(partial(self._apply_toptags, tagtype), task_id)
+        self._begin_request()
+        waiter = self.finished(partial(self._apply_toptags, tagtype))
 
         if cache_key in PENDING:
             log.debug('pending %s', cache_key)
@@ -522,8 +611,8 @@ class LastFmMixin:
     def _send_request(self, cache_key, params):
         """
         Queue an HTTP GET request through Picard's WebService.
-        Supports Picard 3 (`api.web_service.get_url`), Picard 2.9+ (`get_url` +
-        `build_qurl`), and legacy Picard 2.0-2.8 (`get`).
+        Supports Picard 3 and Picard 2.9+ (`get_url`) and legacy
+        Picard 2.0-2.8 (`get`). Both take pre-encoded query arguments.
         """
         ws = self._get_webservice()
         if ws is None:
@@ -531,34 +620,19 @@ class LastFmMixin:
             self._fail_pending(cache_key)
             return
 
-        request_params = dict(params, format='json')
+        request_params = encode_query_args(dict(params, format='json'))
         handler = partial(self._handle_network_response, cache_key)
 
         try:
             if hasattr(ws, 'get_url'):
-                if build_qurl is not None:
-                    url = build_qurl(
-                        host=settings.LASTFM_HOST,
-                        port=settings.LASTFM_PORT,
-                        path=settings.LASTFM_PATH,
-                        queryargs=request_params,
-                    )
-                    ws.get_url(
-                        url=url,
-                        handler=handler,
-                        cacheloadcontrol=PREFER_CACHE,
-                        priority=True,
-                        parse_response_type='json',
-                    )
-                else:
-                    ws.get_url(
-                        url=_build_api_url(),
-                        handler=handler,
-                        queryargs=request_params,
-                        cacheloadcontrol=PREFER_CACHE,
-                        priority=True,
-                        parse_response_type='json',
-                    )
+                ws.get_url(
+                    url=_build_api_url(),
+                    handler=handler,
+                    queryargs=request_params,
+                    cacheloadcontrol=PREFER_CACHE,
+                    priority=True,
+                    parse_response_type='json',
+                )
             else:
                 ws.get(
                     host=settings.LASTFM_HOST,
@@ -604,11 +678,16 @@ class LastFmMixin:
                 try:
                     waiter(tags)
                 except Exception:
-                    # Each waiter is wrapped by finished(), which logs and updates
-                    # counters; continue notifying remaining waiters.
-                    pass
+                    # A waiter only raises if finishing the album failed inside
+                    # Picard. Log it and keep notifying the remaining waiters,
+                    # which may belong to other albums.
+                    log.error(
+                        'Problem finishing Last.fm request %s:\n%s',
+                        cache_key,
+                        traceback.format_exc(),
+                    )
 
-    def finish_request(self, task_id=None):
+    def finish_request(self):
         """
         Called at the end of a request handler. Decrements pending request counters
         and triggers `before_finalize` and album finalization when complete.
@@ -618,11 +697,17 @@ class LastFmMixin:
         if self.requests == 0:
             # this was the last request in this plugin, work with the data
             for func in self.before_finalize:
-                func()
+                try:
+                    func()
+                except Exception:
+                    # never leave the album stuck in "loading" because of us
+                    log.error(
+                        'Problem processing Last.fm tags:\n%s',
+                        traceback.format_exc()
+                    )
 
         if self._use_v3_tasks():
-            if task_id is not None:
-                self.api.complete_album_task(self.album, task_id)
+            self._release_album_task()
             return
 
         self.album._requests -= 1  # noqa
@@ -631,7 +716,7 @@ class LastFmMixin:
             log.info('FIN')
             self.album._finalize_loading(None)  # noqa
 
-    def finished(self, func, task_id=None):
+    def finished(self, func):
         """
         Decorator for wrapping a request handler function for tail call of
         `finish_request()`.
@@ -640,13 +725,14 @@ class LastFmMixin:
             try:
                 func(*args, **kwargs)
             except Exception:
+                # Log instead of raising: these run as Qt callbacks, where an
+                # escaping exception reaches Picard's global exception handler.
                 log.error(
                     'Problem in handler:\n%s',
                     traceback.format_exc()
                 )
-                raise
             finally:
-                self.finish_request(task_id)
+                self.finish_request()
 
         return decorate
 

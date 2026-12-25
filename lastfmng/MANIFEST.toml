@@ -1,9 +1,0 @@
-uuid = "d2d6b47e-8e5c-5d9a-9c74-5f3b6f7e0a81"
-name = "Last.fm.ng"
-authors = ["Florian Demmer"]
-version = "2.0.5"
-api = ["3.0"]
-license = "GPL-3.0-or-later"
-license_url = "https://opensource.org/licenses/GPL-3.0"
-homepage = "https://github.com/fdemmer/Picard-Last.fm.ng-Plugin"
-description = "Re-imagination of the popular Last.fm.Plus plugin for MusicBrainz Picard with flexible INI configuration, category filtering, album/track scoring, and persistent tag caching."

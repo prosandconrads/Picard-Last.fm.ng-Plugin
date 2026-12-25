@@ -20,7 +20,7 @@ They were invaluable as a starting point.
 ### Features
 
  - Last.fm API v2.0 support (JSON with XML fallback)
- - Supports MusicBrainz Picard 2.x (2.0–2.13) and Picard 3.0 (Plugin API v3 via `MANIFEST.toml`)
+ - Supports MusicBrainz Picard 2.x (2.0–2.13) and Picard 3.x (Plugin API v3 via `MANIFEST.toml`)
  - Uses both Picard API calls for per-album and per-track Last.fm tags
  - Special `albumgrouping` and `albumgenre` variables for consistent per-album tagging and naming
  - Picard Options page (**Options → Plugins → Last.fm.ng**) with live config reload, plus comprehensive INI-file configuration
@@ -43,6 +43,27 @@ https://github.com/fdemmer/Picard-Last.fm.ng-Plugin/issues?utf8=%E2%9C%93&q=is%3
 
 
 ## Install
+
+### Picard 3
+
+Picard 3 installs plugins straight from their git repository:
+
+1. Open "Options" → "Plugins" and choose "Install Plugin" → "Install from URL".
+2. Enter the URL of this repository
+   (``https://github.com/prosandconrads/Picard-Last.fm.ng-Plugin``) and confirm.
+3. Enable the plugin.
+
+The same from a terminal:
+
+    picard-cli plugins install https://github.com/prosandconrads/Picard-Last.fm.ng-Plugin
+
+Picard reads ``MANIFEST.toml`` and ``__init__.py`` from the top level of the
+repository; the plugin code itself is in the ``lastfmng`` folder. Updating is
+done from the same "Plugins" page and keeps your ``config.ini``. Uninstalling
+removes the plugin folder including ``config.ini``, so keep a copy if you
+customized it.
+
+### Picard 2
 
 1. Download the latest release from the github [releases][0] page.
 
@@ -70,7 +91,7 @@ there, *put the whole directory there*!
 e.g.: ``~/.config/MusicBrainz/Picard/plugins/lastfmng/...``
 ***
 
-### Updating
+### Updating (Picard 2)
 
 It is recommended to back up your ``config.ini`` and delete the existing
 "lastfmng" directory before extracting a new version to the "plugins" directory.
@@ -95,6 +116,15 @@ To customize settings create a new empty file called ``config.ini`` with only
 the settings you want to change. There is no need to copy the defaults!
 If a ``config.ini`` file is found, it will be loaded after ``defaults.ini``
 overwriting the default settings with yours.
+
+``config.ini`` lives next to ``defaults.ini`` in the plugin's ``lastfmng``
+folder; the "Open config.ini" button on the options page creates and opens it.
+The options page only writes the settings you actually change there and
+leaves the rest of the file, including your comments, as it is.
+
+Changes to ``[translations]``, ``min_score`` or the searchlists apply to tags
+that are already in the disk cache as well; the cache stores the tags as
+Last.fm returned them.
 
 You can also add custom categories by defining a new `[category-<name>]`
 section together with a matching entry in `[searchlist]` (or a `regexp` option).

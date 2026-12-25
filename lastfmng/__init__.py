@@ -60,12 +60,7 @@ string.
 """
 from picard import log
 
-try:
-    import picard.plugin3  # noqa: F401
-    _IS_PICARD_V3 = True
-except ImportError:
-    _IS_PICARD_V3 = False
-
+from .compat import IS_PICARD_V3 as _IS_PICARD_V3
 from .meta import (
     PLUGIN_API_VERSIONS,
     PLUGIN_AUTHOR,
@@ -130,8 +125,18 @@ def album_metadata_processor(album, metadata, release_node):
     _run_album_processor(album, metadata, release_node)
 
 
-def _track_metadata_processor_v3(api, album, metadata, track_node, release_node):
-    _run_track_processor(album, metadata, track_node, release_node, api=api)
+def _album_of(item):
+    """
+    Picard 3 hands track processors the ``Track``; Picard 2 handed them the
+    ``Album``. Requests are counted per album, so resolve it either way.
+    """
+    if hasattr(item, 'add_task'):
+        return item
+    return getattr(item, 'album', None) or item
+
+
+def _track_metadata_processor_v3(api, track, metadata, track_node, release_node=None):
+    _run_track_processor(_album_of(track), metadata, track_node, release_node, api=api)
 
 
 def _album_metadata_processor_v3(api, album, metadata, release_node):
@@ -149,7 +154,7 @@ def enable(api):
 
 
 def disable(api=None):
-    """Picard 3.0 Plugin API v3 cleanup hook."""
+    """Picard 3.0 Plugin API v3 cleanup hook (Picard unregisters everything)."""
     return None
 
 
@@ -157,6 +162,14 @@ if not _IS_PICARD_V3:
     from picard.metadata import register_album_metadata_processor
     from picard.metadata import register_track_metadata_processor
     from picard.script import register_script_function
+
+    # Picard 2 files every registered object under the name of the module that
+    # defines it and only activates entries filed under the plugin's own name.
+    # Anything defined in a submodule (script.py, options.py) would be filed
+    # as "lastfmng.script" / "lastfmng.options" and silently never used.
+    func_set2.__module__ = __name__
+    if LastFMOptionsPage is not None:
+        LastFMOptionsPage.__module__ = __name__
 
     register_track_metadata_processor(track_metadata_processor)
     register_album_metadata_processor(album_metadata_processor)

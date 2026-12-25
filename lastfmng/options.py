@@ -3,16 +3,14 @@ import os
 from picard import log
 
 from . import plugin, settings
+from .compat import import_qt
 
 try:
-    from PyQt5 import QtCore, QtGui, QtWidgets
+    QtCore, QtGui, QtWidgets = import_qt('QtCore', 'QtGui', 'QtWidgets')
 except ImportError:
-    try:
-        from PyQt6 import QtCore, QtGui, QtWidgets
-    except ImportError:
-        QtCore = None
-        QtGui = None
-        QtWidgets = None
+    QtCore = None
+    QtGui = None
+    QtWidgets = None
 
 try:
     from picard.plugin3.api import OptionsPage as _BaseOptionsPage
@@ -180,7 +178,13 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
 
         def _on_reload_config(self):
-            settings.reload_config()
+            try:
+                settings.reload_config()
+            except Exception as exc:
+                # e.g. a typo in config.ini; keep the previous settings active
+                log.error('Failed to reload Last.fm.ng configuration: %s', exc)
+                self.cache_status_label.setText(f'Reload failed: {exc}')
+                return
             self.load()
 
         def load(self):
@@ -222,9 +226,15 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                     for name, cb in self._category_boxes.items()
                 },
             )
+            # Picard calls save() on every page whenever the dialog is
+            # accepted. Only write what the user actually changed, so an
+            # untouched page never creates or rewrites config.ini.
+            updates = settings.changed_only(updates)
+            if not updates:
+                return
             try:
                 settings.save_user_config(updates)
-            except OSError as exc:
+            except Exception as exc:
                 log.error('Failed to save Last.fm.ng configuration: %s', exc)
 else:
     LastFMOptionsPage = None

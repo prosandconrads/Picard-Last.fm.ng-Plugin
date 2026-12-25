@@ -1,3 +1,5 @@
+from collections import OrderedDict
+from contextlib import contextmanager
 from functools import partial
 import itertools
 import time
@@ -12,14 +14,18 @@ from picard.track import Track
 from . import settings
 from .cache import TagCache
 from .compat import QtCore, QtNetwork
+from .helpers.artists import lookup_artists, name_candidates, plain_punctuation
 from .helpers.tags import apply_tag_weight, join_tags, strip_feat_artist
 from .mixins import CollectUnusedMixin, DebugMixin
 from .settings import translate_tag
 
 try:
-    PREFER_CACHE = QtNetwork.QNetworkRequest.CacheLoadControl.PreferCache
+    _CacheLoadControl = QtNetwork.QNetworkRequest.CacheLoadControl
 except AttributeError:
-    PREFER_CACHE = QtNetwork.QNetworkRequest.PreferCache
+    _CacheLoadControl = QtNetwork.QNetworkRequest
+PREFER_CACHE = _CacheLoadControl.PreferCache
+# used when the user asks for fresh tags: skips Picard's own network cache
+ALWAYS_NETWORK = getattr(_CacheLoadControl, 'AlwaysNetwork', PREFER_CACHE)
 
 # Two-tier cache (in-memory LRU + optional persistent SQLite disk cache)
 MAX_CACHE_SIZE = 10000
@@ -27,12 +33,21 @@ TAG_CACHE = TagCache(
     max_size=MAX_CACHE_SIZE,
     disk_enabled=settings.CACHE_ENABLED,
     ttl_days=settings.CACHE_TTL_DAYS,
+    empty_ttl_days=settings.CACHE_TTL_DAYS_EMPTY,
 )
 # Alias to the in-memory OrderedDict for backward compatibility
 CACHE = TAG_CACHE.memory
 
 # In-flight requests mapping canonical request key -> list of waiter callbacks
 PENDING = {}
+
+# Cache keys each loaded album was built from (album id -> set of keys), so
+# "Refresh Last.fm tags" can drop exactly those entries before reloading.
+ALBUM_KEYS = OrderedDict()
+MAX_TRACKED_ALBUMS = 500
+
+# Cache keys whose next request has to bypass Picard's network cache as well
+FORCE_NETWORK = set()
 
 # Monotonic sequence for Picard 3 album task IDs
 _TASK_SEQ = itertools.count(1)
@@ -50,11 +65,24 @@ _REQUIRED_PARAMS = {
     'album.gettoptags': ('artist', 'album'),
 }
 
+# Last.fm decodes the artist name passed to artist.gettoptags twice, but the
+# names passed to album.gettoptags and track.gettoptags only once. Observed
+# against the live API (it is not documented): "artist=Florence%20%2B%20the..."
+# finds nothing as an artist lookup and is correct in a track or album lookup,
+# while "%252B" behaves the other way round.
+_DOUBLE_DECODED_METHODS = {'artist.gettoptags'}
+
+# Methods Last.fm answers when given a MusicBrainz ID instead of names.
+# album.gettoptags and track.gettoptags accept the parameter on paper but
+# reply "400 Bad Request" to it, so only artists are looked up this way.
+_MBID_METHODS = {'artist.gettoptags'}
+
 
 def _sync_cache_settings():
     TAG_CACHE.configure(
         disk_enabled=settings.CACHE_ENABLED,
         ttl_days=settings.CACHE_TTL_DAYS,
+        empty_ttl_days=settings.CACHE_TTL_DAYS_EMPTY,
     )
 
 
@@ -93,7 +121,7 @@ def _build_api_url():
     )
 
 
-def encode_query_value(value):
+def encode_query_value(value, double_decoded=False):
     """
     Percent-encode a query value for the Last.fm API.
 
@@ -101,19 +129,29 @@ def encode_query_value(value):
     raw values are passed through with only minimal fix-ups, so a ``+`` would
     reach Last.fm unencoded and be read as a space.
 
-    Last.fm additionally decodes ``+`` to a space even when it arrives as
-    ``%2B``, so a literal plus sign (``Florence + the Machine``, ``+44``) has
-    to be double-encoded to survive.
+    ``double_decoded`` is for the methods where Last.fm decodes the value a
+    second time (see ``_DOUBLE_DECODED_METHODS``): there a plus sign sent as
+    ``%2B`` still ends up as a space and has to be encoded twice to survive
+    (``Florence + the Machine``, ``+44``).
     """
-    return quote(str(value), safe='').replace('%2B', '%252B')
+    encoded = quote(str(value), safe='')
+    if double_decoded:
+        encoded = encoded.replace('%2B', '%252B')
+    return encoded
 
 
 def encode_query_args(params):
-    return {key: encode_query_value(value) for key, value in params.items()}
+    double_decoded = params.get('method') in _DOUBLE_DECODED_METHODS
+    return {
+        key: encode_query_value(value, double_decoded=double_decoded)
+        for key, value in params.items()
+    }
 
 
 def _has_required_params(params):
     method = params.get('method', '')
+    if method in _MBID_METHODS and str(params.get('mbid', '')).strip():
+        return True
     required = _REQUIRED_PARAMS.get(method, ())
     return all(str(params.get(key, '')).strip() for key in required)
 
@@ -253,14 +291,306 @@ def parse_toptags_response(data, response, error, cache_key=None):
     return parsed, True
 
 
+def _send_request(webservice, cache_key, params):
+    """
+    Queue an HTTP GET request through Picard's WebService.
+    Supports Picard 3 and Picard 2.9+ (`get_url`) and legacy
+    Picard 2.0-2.8 (`get`). Both take pre-encoded query arguments.
+    """
+    if webservice is None:
+        log.error('Picard webservice unavailable; cannot fetch %s', cache_key)
+        _fail_pending(cache_key)
+        return
+
+    request_params = encode_query_args(dict(params, format='json'))
+    handler = partial(_handle_network_response, cache_key)
+    cacheloadcontrol = PREFER_CACHE
+    if cache_key in FORCE_NETWORK:
+        FORCE_NETWORK.discard(cache_key)
+        cacheloadcontrol = ALWAYS_NETWORK
+
+    try:
+        if hasattr(webservice, 'get_url'):
+            webservice.get_url(
+                url=_build_api_url(),
+                handler=handler,
+                queryargs=request_params,
+                cacheloadcontrol=cacheloadcontrol,
+                priority=True,
+                parse_response_type='json',
+            )
+        else:
+            webservice.get(
+                host=settings.LASTFM_HOST,
+                port=settings.LASTFM_PORT,
+                path=settings.LASTFM_PATH,
+                queryargs=request_params,
+                cacheloadcontrol=cacheloadcontrol,
+                priority=True,
+                handler=handler,
+                parse_response_type='json',
+            )
+    except Exception:
+        log.error(
+            'Failed to queue Last.fm request %s:\n%s',
+            cache_key,
+            traceback.format_exc(),
+        )
+        _fail_pending(cache_key)
+
+
+def _fail_pending(cache_key):
+    waiters = PENDING.pop(cache_key, [])
+    for waiter in waiters:
+        QtCore.QTimer.singleShot(0, partial(waiter, []))
+
+
+def _handle_network_response(cache_key, data, response, error):
+    tags = []
+    try:
+        tags, should_cache = parse_toptags_response(data, response, error, cache_key)
+        if should_cache:
+            _cache_set(cache_key, tags)
+            log.debug('cached %s (%d tags)', cache_key, len(tags))
+    except Exception:
+        log.error(
+            'Unexpected error handling Last.fm response %s:\n%s',
+            cache_key,
+            traceback.format_exc(),
+        )
+    finally:
+        waiters = PENDING.pop(cache_key, [])
+        for waiter in waiters:
+            try:
+                waiter(tags)
+            except Exception:
+                # A waiter only raises if finishing the album failed inside
+                # Picard. Log it and keep notifying the remaining waiters,
+                # which may belong to other albums.
+                log.error(
+                    'Problem finishing Last.fm request %s:\n%s',
+                    cache_key,
+                    traceback.format_exc(),
+                )
+
+
+def fetch_toptags(webservice, params, callback):
+    """
+    Get the raw toptags for one Last.fm query: from the cache, by joining a
+    request that is already on its way, or by sending a new request.
+
+    ``callback(tags)`` is always called later from the event loop, never
+    before this function returns. Returns the cache key of the query (or
+    ``None`` if the query is incomplete and was not looked up at all).
+    """
+    if not _has_required_params(params):
+        log.debug('skipping empty request: %s', params.get('method'))
+        QtCore.QTimer.singleShot(0, partial(callback, []))
+        return None
+
+    cache_key = make_cache_key(params)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        log.debug('cached %s', cache_key)
+        QtCore.QTimer.singleShot(0, partial(callback, cached))
+        return cache_key
+
+    if cache_key in PENDING:
+        log.debug('pending %s', cache_key)
+        PENDING[cache_key].append(callback)
+        return cache_key
+
+    log.debug('request %s', cache_key)
+    PENDING[cache_key] = [callback]
+    _send_request(webservice, cache_key, params)
+    return cache_key
+
+
+def lookup_toptags(webservice, candidates, callback, on_key=None):
+    """
+    Ask Last.fm for each of the ``candidates`` (query parameter dicts) in
+    turn until one of them has tags, then call ``callback(tags)`` once.
+
+    A later candidate is only asked for when the ones before it came back
+    empty: an artist by MusicBrainz ID and then by name, or a track under the
+    full artist credit and then under the first credited artist.
+    """
+    usable = []
+    seen = set()
+    for params in candidates:
+        if not _has_required_params(params):
+            continue
+        key = make_cache_key(params)
+        if key not in seen:
+            seen.add(key)
+            usable.append(params)
+
+    if not usable:
+        QtCore.QTimer.singleShot(0, partial(callback, []))
+        return
+
+    def step(index):
+        def received(tags):
+            if tags or index + 1 >= len(usable):
+                callback(tags)
+                return
+            try:
+                step(index + 1)
+            except Exception:
+                log.error(
+                    'Problem continuing Last.fm lookup:\n%s',
+                    traceback.format_exc(),
+                )
+                callback([])
+
+        key = fetch_toptags(webservice, usable[index], received)
+        if on_key is not None and key is not None:
+            on_key(key)
+
+    step(0)
+
+
+@contextmanager
+def _no_context():
+    yield
+
+
+def forget_album(album_id):
+    """Drop the cached Last.fm answers the given album was tagged from."""
+    keys = ALBUM_KEYS.pop(album_id, None)
+    if keys:
+        TAG_CACHE.delete(keys)
+        FORCE_NETWORK.update(keys)
+        while len(FORCE_NETWORK) > MAX_CACHE_SIZE:
+            FORCE_NETWORK.pop()
+    return len(keys or ())
+
+
+def categorize(all_tags, scope):
+    """
+    Sort a merged, weighted toptag list into the configured categories.
+
+    Handles disabled categories, the score threshold, limits, overflow and
+    prepending. Returns one dict per category describing what happened to
+    each tag, which is used both for tagging and for explaining the result
+    in the options page:
+
+    ``category``, ``enabled``, ``metatag`` (for ``scope``), ``matched`` (tags
+    on the category's searchlist), ``threshold`` (minimum score), ``dropped``
+    (matched but below the threshold), ``overflow`` (beyond the limit),
+    ``used`` (tags making up the value) and ``value`` (formatted result).
+    ``name``, ``limit``, ``share`` and ``overflow_to`` record the settings the
+    category was applied with.
+    """
+    result = {}
+    report = []
+    for category in settings.CATEGORIES:
+        # initialize empty list, unless exists because of an overflow
+        result.setdefault(category.name, [])
+        entry = {
+            'category': category,
+            'name': category.name,
+            'enabled': bool(category.is_enabled),
+            'limit': category.limit,
+            'share': category.threshold,
+            'overflow_to': category.overflow,
+            'metatag': None,
+            'matched': [],
+            'threshold': 0,
+            'dropped': [],
+            'overflow': [],
+            'used': [],
+            'value': None,
+        }
+        report.append(entry)
+
+        # this category is disabled
+        if not entry['enabled']:
+            continue
+
+        matched = category.match_tags(all_tags)
+        filtered_tags = category.apply_threshold(matched)
+        entry['matched'] = matched
+        entry['dropped'] = [tag for tag in matched if tag not in filtered_tags]
+        if matched:
+            entry['threshold'] = max(score for _, score in matched) * category.threshold
+
+        # use extend, because of how overflow works,
+        # directly writing to results
+        result[category.name].extend(filtered_tags[:category.limit])
+        overflow = filtered_tags[category.limit:]
+        entry['overflow'] = overflow
+
+        # if an overflow is configured, put the toptags that exceed the
+        # limit in the category configured for overflow
+        overflow_target = category.overflow
+        if overflow_target and overflow:
+            # the overflowed toptags are not considered in the threshold
+            # calculation of that category, they are put directly into
+            # the result list.
+            log.info(
+                '%s: overflow to %s: %s',
+                category,
+                overflow_target,
+                ', '.join(f'{t} ({s})' for t, s in overflow) or 'None'
+            )
+            result.setdefault(overflow_target, []).extend(overflow)
+
+        # if a prepend-category is configured copy the tags from that
+        # category in front of this one
+        # TODO this works only "downstream" eg from grouping to genre,
+        #  not the other way round
+        prepend_source = category.prepend
+        if prepend_source:
+            prepend_ = result.get(prepend_source, [])
+            log.info(
+                '%s: prepending from %s: %s',
+                category,
+                prepend_source,
+                ', '.join(f'{t} ({s})' for t, s in prepend_) or 'None'
+            )
+            result[category.name] = prepend_ + result[category.name]
+
+        # category is done; get metatag name for the category
+        metatag = category.get_metatag(scope)
+        entry['metatag'] = metatag
+        log.debug('%s: metatag: %s', category, metatag)
+        # the tags that make it into the value: unique, cut to the limit
+        seen = set()
+        limit = category.limit or None
+        for tag, score in result[category.name]:
+            if tag.lower() in seen:
+                continue
+            if limit is not None and len(entry['used']) >= limit:
+                break
+            seen.add(tag.lower())
+            entry['used'].append((tag, score))
+        # some categories aren't valid for all scopes (eg occasion in album)
+        if metatag is None:
+            log.debug('%s: no tag for scope %s', category, scope)
+        else:
+            entry['value'] = join_tags(
+                result[category.name],
+                limit=category.limit,
+                separator=category.separator,
+                sort=category.sort,
+                apply_titlecase=category.titlecase
+            )
+    return report
+
+
 # inherit from QObject to gain access to tagger, logger and config
 class TaggerBase(DebugMixin, QtCore.QObject):
-    def __init__(self, album, metadata, release_node, load_tracks=False):
+    def __init__(self, album, metadata, release_node, load_tracks=False, tracks=None):
         super().__init__()
 
         # use this to write metatags
         self.metadata = metadata
-        self.tracks = []
+        # anything with a ``metadata`` attribute: the tracks of the album
+        self.tracks = list(tracks or [])
+
+        # what the last process_*_tags() call did, for the options preview
+        self.report = None
 
         # load the tracks in this album locally only when needed (album processor)
         if load_tracks and release_node is not None:
@@ -341,6 +671,32 @@ class TaggerBase(DebugMixin, QtCore.QObject):
         self.metadata[metatag] = final
         log.info('%s: saving: %s = %s', category, metatag, self.metadata[metatag])
 
+    def _album_fallback_value(self, category):
+        """
+        The album's value for ``category``, for a track that has no tags of
+        its own there.
+
+        Picard builds the tracks after the album tags have arrived and copies
+        the album's metadata into each of them, so the album-level result of
+        this plugin is already part of the track's metadata.
+        """
+        if not category.album_fallback:
+            return None
+        album_tag = category.get_metatag('album')
+        if not album_tag or album_tag == category.get_metatag('track'):
+            return None
+        unknown = category.default_unknown
+        values = [
+            value for value in _get_existing_values(self.metadata, album_tag)
+            if value and value != unknown
+        ]
+        if not values:
+            return None
+        separator = category.separator
+        if separator is None:
+            return values
+        return separator.join(str(value) for value in values)
+
     def filter_and_set_metadata(self, scope, all_tags):
         """
         Processing of a merged toptag list:
@@ -348,66 +704,30 @@ class TaggerBase(DebugMixin, QtCore.QObject):
         determines and enforces score threshold, assigns result to metatags,
         optionally logs toptag statistics.
         """
-        result = {}
-        for category in settings.CATEGORIES:
-            # initialize empty list, unless exists because of an overflow
-            result.setdefault(category.name, [])
-
-            # this category is disabled
-            if not category.is_enabled:
+        entries = categorize(all_tags, scope)
+        for entry in entries:
+            category, metatag = entry['category'], entry['metatag']
+            entry['from_album'] = False
+            entry['final'] = []
+            if not entry['enabled'] or metatag is None:
                 continue
+            value = entry['value']
+            if not value and scope == 'track':
+                fallback = self._album_fallback_value(category)
+                if fallback:
+                    log.info('%s: no tags, using the album\'s: %s', category, fallback)
+                    value = fallback
+                    entry['from_album'] = True
+            self._assign_metadata(category, metatag, value)
+            entry['final'] = _get_existing_values(self.metadata, metatag)
 
-            filtered_tags = category.filter_tags(all_tags)
-            # use extend, because of how overflow works,
-            # directly writing to results
-            result[category.name].extend(filtered_tags[:category.limit])
-            overflow = filtered_tags[category.limit:]
-
-            # if an overflow is configured, put the toptags that exceed the
-            # limit in the category configured for overflow
-            overflow_target = category.overflow
-            if overflow_target and overflow:
-                # the overflowed toptags are not considered in the threshold
-                # calculation of that category, they are put directly into
-                # the result list.
-                log.info(
-                    '%s: overflow to %s: %s',
-                    category,
-                    overflow_target,
-                    ', '.join(f'{t} ({s})' for t, s in overflow) or 'None'
-                )
-                result.setdefault(overflow_target, []).extend(overflow)
-
-            # if a prepend-category is configured copy the tags from that
-            # category in front of this one
-            # TODO this works only "downstream" eg from grouping to genre,
-            #  not the other way round
-            prepend_source = category.prepend
-            if prepend_source:
-                prepend_ = result.get(prepend_source, [])
-                log.info(
-                    '%s: prepending from %s: %s',
-                    category,
-                    prepend_source,
-                    ', '.join(f'{t} ({s})' for t, s in prepend_) or 'None'
-                )
-                result[category.name] = prepend_ + result[category.name]
-
-            # category is done; get metatag name for the category
-            metatag = category.get_metatag(scope)
-            log.debug('%s: metatag: %s', category, metatag)
-            # some categories aren't valid for all scopes (eg occasion in album)
-            if metatag is None:
-                log.debug('%s: no tag for scope %s', category, scope)
-            else:
-                value = join_tags(
-                    result[category.name],
-                    limit=category.limit,
-                    separator=category.separator,
-                    sort=category.sort,
-                    apply_titlecase=category.titlecase
-                )
-                self._assign_metadata(category, metatag, value)
+        self.report = {
+            'scope': scope,
+            'tags': all_tags,
+            'categories': entries,
+            'unmatched': settings.unmatched_tags(all_tags),
+            'sources': {name: len(tags) for name, tags in self.toptags.items()},
+        }
 
     def process_album_tags(self):
         """
@@ -461,11 +781,23 @@ class TaggerBase(DebugMixin, QtCore.QObject):
 
 
 class LastFmMixin:
-    def __init__(self, album, metadata, release_node, load_tracks=False, api=None):
-        super().__init__(album, metadata, release_node, load_tracks=load_tracks)
+    def __init__(self, album, metadata, release_node, load_tracks=False, api=None,
+                 tracks=None, detached=False, webservice=None):
+        super().__init__(
+            album, metadata, release_node, load_tracks=load_tracks, tracks=tracks
+        )
 
         # Optional Picard 3 PluginApi instance (None on Picard 2.x)
         self.api = api
+
+        # A detached tagger looks tags up without holding an album in its
+        # loading state: used to preview the result in the options page.
+        self.detached = detached
+        self._webservice = webservice
+
+        # Wraps every response handler; the preview uses it to apply settings
+        # that have not been saved yet.
+        self.context = _no_context
 
         # plugin internal requests counter, similar to the one in album
         # this is necessary to perform tasks before finalizing.
@@ -492,6 +824,8 @@ class LastFmMixin:
 
     def _begin_request(self):
         self.requests += 1
+        if self.detached:
+            return
         if self._use_v3_tasks():
             if self._task_id is None:
                 self._task_id = self._add_album_task()
@@ -557,6 +891,8 @@ class LastFmMixin:
                 self.album._finalize_loading(None)  # noqa
 
     def _get_webservice(self):
+        if self._webservice is not None:
+            return self._webservice
         if self.api is not None and hasattr(self.api, 'web_service'):
             return self.api.web_service
         tagger = getattr(self.album, 'tagger', None)
@@ -564,128 +900,52 @@ class LastFmMixin:
             return tagger.webservice
         return None
 
-    def _apply_toptags(self, tagtype, tags):
-        if tags:
-            self.toptags[tagtype].extend(normalize_toptags(tags))
+    def _apply_toptags(self, tagtype, tags, scale=1):
+        if not tags:
+            return
+        tags = normalize_toptags(tags)
+        if scale != 1:
+            # several lookups share the weight of one (the artists of a track)
+            tags = [(name, round(score * scale, 2)) for name, score in tags]
+        self.toptags[tagtype].extend(tags)
 
-    def _schedule_local_result(self, tagtype, tags):
+    def _remember_key(self, cache_key):
+        """Note which cache entries the album was tagged from (for refresh)."""
+        album_id = getattr(self.album, 'id', None)
+        if self.detached or not album_id:
+            return
+        keys = ALBUM_KEYS.get(album_id)
+        if keys is None:
+            keys = ALBUM_KEYS[album_id] = set()
+            while len(ALBUM_KEYS) > MAX_TRACKED_ALBUMS:
+                ALBUM_KEYS.popitem(last=False)
+        else:
+            ALBUM_KEYS.move_to_end(album_id)
+        keys.add(cache_key)
+
+    def dispatch(self, tagtype, params, alternatives=(), scale=1):
         """
-        Schedule a cached or empty result on the Qt event loop so request
-        counting and album finalization behave identically to network requests.
+        Look up toptags and add them to ``self.toptags[tagtype]``.
+
+        Results come from the cache, from a request that is already on its
+        way (also for another album) or from a new API request. The queries
+        in ``alternatives`` are tried in order when ``params`` finds no tags.
+        ``scale`` multiplies the scores of whatever is found.
+
+        Counts as one request of this tagger, whatever it takes to answer it.
         """
         self._begin_request()
-        callback = self.finished(partial(self._apply_toptags, tagtype, tags))
-        QtCore.QTimer.singleShot(0, callback)
-
-    def dispatch(self, tagtype, params):
-        """
-        Implements the caching and in-flight deduplication mechanism.
-        Lookup from cache, attach to an in-flight request, or dispatch a new API request.
-        """
-        if not _has_required_params(params):
-            log.debug('skipping empty request for %s: %s', tagtype, params.get('method'))
-            self._schedule_local_result(tagtype, [])
-            return
-
-        cache_key = make_cache_key(params)
-        log.debug('cache key for reading: %s', cache_key)
-
-        cached = _cache_get(cache_key)
-        if cached is not None:
-            log.debug('cached %s', cache_key)
-            self._schedule_local_result(tagtype, cached)
-            return
-
-        self._begin_request()
-        waiter = self.finished(partial(self._apply_toptags, tagtype))
-
-        if cache_key in PENDING:
-            log.debug('pending %s', cache_key)
-            PENDING[cache_key].append(waiter)
-            return
-
-        log.debug('request %s', cache_key)
-        PENDING[cache_key] = [waiter]
-        self._send_request(cache_key, params)
-
-    def _send_request(self, cache_key, params):
-        """
-        Queue an HTTP GET request through Picard's WebService.
-        Supports Picard 3 and Picard 2.9+ (`get_url`) and legacy
-        Picard 2.0-2.8 (`get`). Both take pre-encoded query arguments.
-        """
-        ws = self._get_webservice()
-        if ws is None:
-            log.error('Picard webservice unavailable; cannot fetch %s', cache_key)
-            self._fail_pending(cache_key)
-            return
-
-        request_params = encode_query_args(dict(params, format='json'))
-        handler = partial(self._handle_network_response, cache_key)
-
+        done = self.finished(partial(self._apply_toptags, tagtype, scale=scale))
         try:
-            if hasattr(ws, 'get_url'):
-                ws.get_url(
-                    url=_build_api_url(),
-                    handler=handler,
-                    queryargs=request_params,
-                    cacheloadcontrol=PREFER_CACHE,
-                    priority=True,
-                    parse_response_type='json',
-                )
-            else:
-                ws.get(
-                    host=settings.LASTFM_HOST,
-                    port=settings.LASTFM_PORT,
-                    path=settings.LASTFM_PATH,
-                    queryargs=request_params,
-                    cacheloadcontrol=PREFER_CACHE,
-                    priority=True,
-                    handler=handler,
-                    parse_response_type='json',
-                )
-        except Exception:
-            log.error(
-                'Failed to queue Last.fm request %s:\n%s',
-                cache_key,
-                traceback.format_exc(),
+            lookup_toptags(
+                self._get_webservice(),
+                [params, *alternatives],
+                done,
+                on_key=self._remember_key,
             )
-            self._fail_pending(cache_key)
-
-    @staticmethod
-    def _fail_pending(cache_key):
-        waiters = PENDING.pop(cache_key, [])
-        for waiter in waiters:
-            QtCore.QTimer.singleShot(0, partial(waiter, []))
-
-    @staticmethod
-    def _handle_network_response(cache_key, data, response, error):
-        tags = []
-        try:
-            tags, should_cache = parse_toptags_response(data, response, error, cache_key)
-            if should_cache:
-                _cache_set(cache_key, tags)
-                log.debug('cached %s (%d tags)', cache_key, len(tags))
         except Exception:
-            log.error(
-                'Unexpected error handling Last.fm response %s:\n%s',
-                cache_key,
-                traceback.format_exc(),
-            )
-        finally:
-            waiters = PENDING.pop(cache_key, [])
-            for waiter in waiters:
-                try:
-                    waiter(tags)
-                except Exception:
-                    # A waiter only raises if finishing the album failed inside
-                    # Picard. Log it and keep notifying the remaining waiters,
-                    # which may belong to other albums.
-                    log.error(
-                        'Problem finishing Last.fm request %s:\n%s',
-                        cache_key,
-                        traceback.format_exc(),
-                    )
+            log.error('Problem starting Last.fm lookup:\n%s', traceback.format_exc())
+            QtCore.QTimer.singleShot(0, partial(done, []))
 
     def finish_request(self):
         """
@@ -706,6 +966,9 @@ class LastFmMixin:
                         traceback.format_exc()
                     )
 
+        if self.detached:
+            return
+
         if self._use_v3_tasks():
             self._release_album_task()
             return
@@ -722,113 +985,152 @@ class LastFmMixin:
         `finish_request()`.
         """
         def decorate(*args, **kwargs):
-            try:
-                func(*args, **kwargs)
-            except Exception:
-                # Log instead of raising: these run as Qt callbacks, where an
-                # escaping exception reaches Picard's global exception handler.
-                log.error(
-                    'Problem in handler:\n%s',
-                    traceback.format_exc()
-                )
-            finally:
-                self.finish_request()
+            with self.context():
+                try:
+                    func(*args, **kwargs)
+                except Exception:
+                    # Log instead of raising: these run as Qt callbacks, where
+                    # an escaping exception reaches Picard's global exception
+                    # handler.
+                    log.error(
+                        'Problem in handler:\n%s',
+                        traceback.format_exc()
+                    )
+                finally:
+                    self.finish_request()
 
         return decorate
 
-    def request_artist_toptags(self):
-        """
-        Request toptags of an artist (via artist or albumartist).
-        """
-        artist = self.metadata['artist'] or self.metadata['albumartist']
+    def _artists_of(self, metadata):
+        """The artists to look up for ``metadata``: a list of (name, mbid)."""
+        album_level = not metadata['artist']
+        source = self.metadata if album_level else metadata
+        return lookup_artists(
+            source,
+            album=album_level,
+            split=settings.ENABLE_SPLIT_ARTISTS,
+            ignore_featured=settings.ENABLE_IGNORE_FEAT_ARTISTS,
+        )
+
+    def _display_artist(self, metadata, album=False):
+        """The artist name as a whole, the way scrobblers submit it."""
+        if album:
+            artist = self.metadata['albumartist'] or self.metadata['artist']
+        else:
+            artist = metadata['artist'] or self.metadata['albumartist']
         if artist and settings.ENABLE_IGNORE_FEAT_ARTISTS:
             artist = strip_feat_artist(artist)
+        return artist
 
-        params = {
-            'method': 'artist.gettoptags',
-            'artist': artist,
-            'api_key': settings.LASTFM_KEY,
-        }
-        self.dispatch('artist', params)
+    def _artist_names(self, metadata, album=False):
+        """
+        Artist names to try for an album or track lookup: the complete credit
+        first, then the first credited artist on their own.
+        """
+        names = [self._display_artist(metadata, album=album)]
+        if settings.ENABLE_SPLIT_ARTISTS:
+            if album:
+                artists = lookup_artists(
+                    self.metadata,
+                    album=bool(self.metadata['albumartist']),
+                    ignore_featured=settings.ENABLE_IGNORE_FEAT_ARTISTS,
+                )
+            else:
+                artists = self._artists_of(metadata)
+            names.extend(name for name, _mbid in artists[:1])
+        return name_candidates(*names)
+
+    def _request_artists(self, tagtype, metadata):
+        """
+        Request the toptags of every artist credited in ``metadata``.
+
+        Together the artists of one track count like a single artist, so a
+        track with three credits does not outweigh the other tracks.
+        """
+        artists = self._artists_of(metadata)
+        if not artists:
+            self.dispatch(tagtype, {'method': 'artist.gettoptags', 'artist': ''})
+            return
+
+        scale = 1 if len(artists) == 1 else 1.0 / len(artists)
+        for name, mbid in artists:
+            candidates = []
+            if mbid and settings.ENABLE_MBID_LOOKUP:
+                candidates.append({
+                    'method': 'artist.gettoptags',
+                    'mbid': mbid,
+                    'api_key': settings.LASTFM_KEY,
+                })
+            candidates.append({
+                'method': 'artist.gettoptags',
+                'artist': plain_punctuation(name),
+                'api_key': settings.LASTFM_KEY,
+            })
+            self.dispatch(tagtype, candidates[0], candidates[1:], scale=scale)
+
+    def _request_track(self, tagtype, metadata):
+        title = plain_punctuation(metadata['title'])
+        candidates = [
+            {
+                'method': 'track.gettoptags',
+                'track': title,
+                'artist': artist,
+                'api_key': settings.LASTFM_KEY,
+            }
+            for artist in self._artist_names(metadata) or ['']
+        ]
+        self.dispatch(tagtype, candidates[0], candidates[1:])
+
+    def request_artist_toptags(self):
+        """
+        Request toptags of the artists of a track (via artist or albumartist).
+        """
+        self._request_artists('artist', self.metadata)
 
     def request_track_toptags(self):
         """
         Request toptags of a track (via title, artist).
         """
-        artist = self.metadata['artist'] or self.metadata['albumartist']
-        title = self.metadata['title']
-
-        if artist and settings.ENABLE_IGNORE_FEAT_ARTISTS:
-            artist = strip_feat_artist(artist)
-
-        params = {
-            'method': 'track.gettoptags',
-            'track': title,
-            'artist': artist,
-            'api_key': settings.LASTFM_KEY,
-        }
-        self.dispatch('track', params)
+        self._request_track('track', self.metadata)
 
     def request_album_toptags(self):
         """
         Request toptags of an album (via album, albumartist or artist).
         """
-        album = self.metadata['album']
-        artist = self.metadata['albumartist'] or self.metadata['artist']
-        if artist and settings.ENABLE_IGNORE_FEAT_ARTISTS:
-            artist = strip_feat_artist(artist)
-
-        params = {
-            'method': 'album.gettoptags',
-            'album': album,
-            'artist': artist,
-            'api_key': settings.LASTFM_KEY,
-        }
-        self.dispatch('album', params)
+        album = plain_punctuation(self.metadata['album'])
+        candidates = [
+            {
+                'method': 'album.gettoptags',
+                'album': album,
+                'artist': artist,
+                'api_key': settings.LASTFM_KEY,
+            }
+            for artist in self._artist_names(self.metadata, album=True) or ['']
+        ]
+        self.dispatch('album', candidates[0], candidates[1:])
 
     def request_all_track_toptags(self):
         """
         Request toptags of all tracks in the album (via title, artist).
         """
         for track in self.tracks:
-            artist = track.metadata['artist'] or self.metadata['albumartist']
-            title = track.metadata['title']
-
-            if artist and settings.ENABLE_IGNORE_FEAT_ARTISTS:
-                artist = strip_feat_artist(artist)
-
-            params = {
-                'method': 'track.gettoptags',
-                'track': title,
-                'artist': artist,
-                'api_key': settings.LASTFM_KEY,
-            }
-            self.dispatch('all_track', params)
+            self._request_track('all_track', track.metadata)
 
     def request_all_artist_toptags(self):
         """
         Request toptags of all artists in the album (via artist).
         """
         for track in self.tracks:
-            artist = track.metadata['artist'] or self.metadata['albumartist']
-            if artist and settings.ENABLE_IGNORE_FEAT_ARTISTS:
-                artist = strip_feat_artist(artist)
-
-            params = {
-                'method': 'artist.gettoptags',
-                'artist': artist,
-                'api_key': settings.LASTFM_KEY,
-            }
-            self.dispatch('all_artist', params)
+            self._request_artists('all_artist', track.metadata)
 
 
 class LastFMTagger(CollectUnusedMixin, LastFmMixin, TaggerBase):
     def process_album_tags(self):
         super().process_album_tags()
-        if settings.ENABLE_COLLECT_UNUSED:
+        if settings.ENABLE_COLLECT_UNUSED and not self.detached:
             self.collect_unused()
 
     def process_track_tags(self):
         super().process_track_tags()
-        if settings.ENABLE_COLLECT_UNUSED:
+        if settings.ENABLE_COLLECT_UNUSED and not self.detached:
             self.collect_unused()

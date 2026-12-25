@@ -21,6 +21,10 @@ class TagCache:
     Two-tier Last.fm tag cache:
       1. Fast bounded in-memory LRU (`OrderedDict`)
       2. Optional persistent SQLite disk cache with configurable TTL
+
+    Empty results ("Last.fm has no tags for this") can expire sooner than
+    the rest: new releases gain tags over time, and a miss that is kept for
+    weeks would hide them.
     """
 
     def __init__(
@@ -29,20 +33,27 @@ class TagCache:
         db_path=None,
         disk_enabled=True,
         ttl_days=14,
+        empty_ttl_days=0,
     ):
         self.max_size = max_size
         self.db_path = db_path
         self.disk_enabled = disk_enabled
         self.ttl_days = ttl_days
+        self.empty_ttl_days = empty_ttl_days
         self.memory = OrderedDict()
+        # when the empty results held in memory were stored
+        self._empty_since = {}
         self._initialized_db = None
         self._pruned = False
 
-    def configure(self, disk_enabled=None, ttl_days=None, db_path=None):
+    def configure(self, disk_enabled=None, ttl_days=None, db_path=None,
+                  empty_ttl_days=None):
         if disk_enabled is not None:
             self.disk_enabled = bool(disk_enabled)
         if ttl_days is not None:
             self.ttl_days = max(0, float(ttl_days))
+        if empty_ttl_days is not None:
+            self.empty_ttl_days = max(0, float(empty_ttl_days))
         if db_path is not None:
             self.db_path = db_path
             self._initialized_db = None
@@ -52,6 +63,18 @@ class TagCache:
 
     def _ttl_seconds(self):
         return self.ttl_days * 86400.0 if self.ttl_days > 0 else 0.0
+
+    def _empty_ttl_seconds(self):
+        """Lifetime of an empty result; never longer than a regular entry."""
+        ttl = self._ttl_seconds()
+        if self.empty_ttl_days > 0:
+            empty_ttl = self.empty_ttl_days * 86400.0
+            return min(ttl, empty_ttl) if ttl > 0 else empty_ttl
+        return ttl
+
+    def _is_expired(self, is_empty, stored_at, now):
+        ttl = self._empty_ttl_seconds() if is_empty else self._ttl_seconds()
+        return ttl > 0 and (now - stored_at) > ttl
 
     @staticmethod
     def _serialize_key(key):
@@ -68,16 +91,32 @@ class TagCache:
         )
         self._initialized_db = db_path
 
-    def _memory_set(self, key, value):
+    def _memory_set(self, key, value, stored_at=None):
         self.memory[key] = value
         self.memory.move_to_end(key)
+        if value:
+            self._empty_since.pop(key, None)
+        else:
+            self._empty_since[key] = time.time() if stored_at is None else stored_at
         while len(self.memory) > self.max_size:
-            self.memory.popitem(last=False)
+            evicted, _ = self.memory.popitem(last=False)
+            self._empty_since.pop(evicted, None)
+
+    def _memory_delete(self, key):
+        self.memory.pop(key, None)
+        self._empty_since.pop(key, None)
 
     def get(self, key):
         if key in self.memory:
-            self.memory.move_to_end(key)
-            return self.memory[key]
+            value = self.memory[key]
+            stored_at = self._empty_since.get(key)
+            if value or stored_at is None or not self._is_expired(
+                True, stored_at, time.time()
+            ):
+                self.memory.move_to_end(key)
+                return value
+            # an empty result that is due for another try
+            self._memory_delete(key)
 
         if not self.disk_enabled:
             return None
@@ -92,7 +131,6 @@ class TagCache:
             return None
 
         serialized = self._serialize_key(key)
-        ttl_secs = self._ttl_seconds()
         now = time.time()
 
         try:
@@ -105,16 +143,16 @@ class TagCache:
                 if row is None:
                     return None
                 tags_json, updated_at = row
-                if ttl_secs > 0 and (now - updated_at) > ttl_secs:
+                raw_tags = json.loads(tags_json)
+                if self._is_expired(not raw_tags, updated_at, now):
                     with conn:
                         conn.execute(
                             'DELETE FROM tag_cache WHERE cache_key = ?',
                             (serialized,),
                         )
                     return None
-                raw_tags = json.loads(tags_json)
                 tags = [(str(name), int(score)) for name, score in raw_tags]
-                self._memory_set(key, tags)
+                self._memory_set(key, tags, stored_at=updated_at)
                 return tags
         except (sqlite3.Error, ValueError, TypeError) as exc:
             log.warning('Failed to read tag cache %s: %s', db_path, exc)
@@ -158,10 +196,39 @@ class TagCache:
         except sqlite3.Error as exc:
             log.warning('Failed to write tag cache %s: %s', db_path, exc)
 
+    def delete(self, keys):
+        """Forget the given keys, in memory and on disk."""
+        keys = list(keys)
+        for key in keys:
+            self._memory_delete(key)
+        if not keys or not self.disk_enabled:
+            return
+
+        try:
+            import sqlite3
+        except ImportError:
+            return
+
+        db_path = self._get_db_path()
+        if not os.path.exists(db_path):
+            return
+
+        try:
+            with closing(sqlite3.connect(db_path)) as conn:
+                with conn:
+                    self._ensure_table(conn, db_path)
+                    conn.executemany(
+                        'DELETE FROM tag_cache WHERE cache_key = ?',
+                        [(self._serialize_key(key),) for key in keys],
+                    )
+        except sqlite3.Error as exc:
+            log.warning('Failed to delete from tag cache %s: %s', db_path, exc)
+
     def prune_expired(self):
         """Remove expired entries from the disk cache. Returns rows deleted."""
         ttl_secs = self._ttl_seconds()
-        if not self.disk_enabled or ttl_secs <= 0:
+        empty_ttl_secs = self._empty_ttl_seconds()
+        if not self.disk_enabled or (ttl_secs <= 0 and empty_ttl_secs <= 0):
             return 0
 
         try:
@@ -173,16 +240,24 @@ class TagCache:
         if not os.path.exists(db_path):
             return 0
 
-        cutoff = time.time() - ttl_secs
+        now = time.time()
         try:
             with closing(sqlite3.connect(db_path)) as conn:
                 with conn:
                     self._ensure_table(conn, db_path)
-                    cursor = conn.execute(
-                        'DELETE FROM tag_cache WHERE updated_at < ?',
-                        (cutoff,),
-                    )
-                    return cursor.rowcount
+                    deleted = 0
+                    if ttl_secs > 0:
+                        deleted += conn.execute(
+                            'DELETE FROM tag_cache WHERE updated_at < ?',
+                            (now - ttl_secs,),
+                        ).rowcount
+                    if empty_ttl_secs > 0:
+                        deleted += conn.execute(
+                            "DELETE FROM tag_cache "
+                            "WHERE tags_json = '[]' AND updated_at < ?",
+                            (now - empty_ttl_secs,),
+                        ).rowcount
+                    return deleted
         except sqlite3.Error as exc:
             log.warning('Failed to prune tag cache %s: %s', db_path, exc)
             return 0
@@ -190,6 +265,7 @@ class TagCache:
     def clear(self, clear_disk=True):
         """Clear memory cache and optionally the SQLite disk cache."""
         self.memory.clear()
+        self._empty_since.clear()
         if not clear_disk:
             return
 

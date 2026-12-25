@@ -14,11 +14,16 @@ into configurable categories such as grouping, genre, mood, occasion, country,
 city and decade.
 
 - Consistent per-album tags (`albumgrouping`, `albumgenre`) for naming scripts
-- Per-track tags weighted from track and artist tags
+- Per-track tags weighted from track and artist tags; tracks without tags of
+  their own get the album's
+- Every credited artist is looked up on their own, by MusicBrainz ID first
 - Searchlists, translations, thresholds and limits configurable per category
 - Write modes per category: replace, append or fill only empty tags
+- Options page with a category editor, a preview that explains the result and
+  a list of the Last.fm tags your categories miss
+- "Refresh Last.fm tags" in the context menu of albums and tracks
 - Persistent tag cache to speed up re-tagging
 
-Settings are under Options > Plugins > Last.fm.ng. Advanced configuration
-is done in `config.ini` next to the plugin's `defaults.ini`.
+Settings are under Options > Plugins > Last.fm.ng. They are kept in Picard's
+configuration, so they survive updating and reinstalling the plugin.
 """

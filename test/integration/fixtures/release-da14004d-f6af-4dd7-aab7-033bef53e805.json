@@ -1,0 +1,1203 @@
+{
+ "artist-credit": [
+  {
+   "artist": {
+    "country": null,
+    "disambiguation": "add compilations to this artist",
+    "id": "89ad4ac3-39f7-470e-963a-56509c546377",
+    "name": "Various Artists",
+    "sort-name": "Various Artists",
+    "type": "Other",
+    "type-id": "ac897045-5043-3294-969b-187360e45d86"
+   },
+   "joinphrase": "",
+   "name": "Various Artists"
+  }
+ ],
+ "asin": null,
+ "barcode": "008811110321",
+ "country": "GB",
+ "cover-art-archive": {
+  "artwork": true,
+  "back": true,
+  "count": 13,
+  "darkened": false,
+  "front": true
+ },
+ "date": "1994-09-26",
+ "disambiguation": "",
+ "id": "da14004d-f6af-4dd7-aab7-033bef53e805",
+ "label-info": [
+  {
+   "catalog-number": "MCD11103",
+   "label": {
+    "disambiguation": "1967–2003; name as in imprint during 1972–1990",
+    "id": "46a3941a-c810-47a1-974f-955effec4d09",
+    "label-code": 1056,
+    "name": "MCA Records",
+    "sort-name": "MCA Records",
+    "type": "Imprint",
+    "type-id": "b6285b2a-3514-3d43-80df-fcf528824ded"
+   }
+  }
+ ],
+ "media": [
+  {
+   "discs": [
+    {
+     "id": "pOrf3xUOj.7Q782LIQduWgPDw1c-",
+     "offset-count": 16,
+     "offsets": [
+      183,
+      11445,
+      19343,
+      33355,
+      48135,
+      59290,
+      69425,
+      80528,
+      91868,
+      106393,
+      120670,
+      142943,
+      152848,
+      163758,
+      168450,
+      183440
+     ],
+     "sectors": 187345
+    },
+    {
+     "id": "tX7xkbNjKt.bh6xbZHwEOv59n5g-",
+     "offset-count": 16,
+     "offsets": [
+      183,
+      11412,
+      19310,
+      33322,
+      48102,
+      59257,
+      69392,
+      80495,
+      91835,
+      106360,
+      120637,
+      142910,
+      152815,
+      163725,
+      168417,
+      183407
+     ],
+     "sectors": 187345
+    }
+   ],
+   "format": "CD",
+   "format-id": "9712d52a-4509-3d4b-a1a2-67c88c643e31",
+   "id": "1acc5347-248c-3b0e-9ab2-4ffa02012766",
+   "position": 1,
+   "title": "",
+   "track-count": 16,
+   "track-offset": 0,
+   "tracks": [
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "English actor/director",
+        "id": "669982b2-97e5-46b1-a8e1-7415c6c44dd0",
+        "name": "Tim Roth",
+        "sort-name": "Roth, Tim",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " and ",
+       "name": "Tim Roth"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "61742cdb-b5ab-47f0-a724-38a454be4ef8",
+        "name": "Amanda Plummer",
+        "sort-name": "Plummer, Amanda",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " / ",
+       "name": "Amanda Plummer"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "820263ae-ab51-426d-85e9-bed5a74f00e1",
+        "name": "Dick Dale and His Del‐Tones",
+        "sort-name": "Dale, Dick and His Del‐Tones",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Dick Dale and His Del‐Tones"
+      }
+     ],
+     "id": "077ea9dc-79db-4acf-8722-0e4b4157225c",
+     "length": 150160,
+     "number": "1",
+     "position": 1,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "English actor/director",
+         "id": "669982b2-97e5-46b1-a8e1-7415c6c44dd0",
+         "name": "Tim Roth",
+         "sort-name": "Roth, Tim",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "Tim Roth"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "61742cdb-b5ab-47f0-a724-38a454be4ef8",
+         "name": "Amanda Plummer",
+         "sort-name": "Plummer, Amanda",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " / ",
+        "name": "Amanda Plummer"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "820263ae-ab51-426d-85e9-bed5a74f00e1",
+         "name": "Dick Dale and His Del‐Tones",
+         "sort-name": "Dale, Dick and His Del‐Tones",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Dick Dale and His Del‐Tones"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1994-09-26",
+      "id": "df767468-8cdc-4c84-900c-b378c70be53d",
+      "isrcs": [
+       "USMC10110713"
+      ],
+      "length": 149000,
+      "title": "Pumpkin and Honey Bunny / Misirlou",
+      "video": false
+     },
+     "title": "Pumpkin and Honey Bunny / Misirlou"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor",
+        "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+        "name": "Samuel L. Jackson",
+        "sort-name": "Jackson, Samuel L.",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " and ",
+       "name": "Samuel L. Jackson"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor and singer",
+        "id": "94f4c61e-5cf3-4cba-ab3e-9bd5be99f6ab",
+        "name": "John Travolta",
+        "sort-name": "Travolta, John",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "John Travolta"
+      }
+     ],
+     "id": "b6172917-e9f0-4d29-94b1-b8343c38804a",
+     "length": 105306,
+     "number": "2",
+     "position": 2,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor",
+         "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+         "name": "Samuel L. Jackson",
+         "sort-name": "Jackson, Samuel L.",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "Samuel L. Jackson"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor and singer",
+         "id": "94f4c61e-5cf3-4cba-ab3e-9bd5be99f6ab",
+         "name": "John Travolta",
+         "sort-name": "Travolta, John",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "John Travolta"
+       }
+      ],
+      "disambiguation": "dialogue excerpt from “Pulp Fiction”",
+      "first-release-date": "1994-09-26",
+      "id": "e5a77768-ff64-46f2-a13e-9d368b413cff",
+      "isrcs": [
+       "USMC19443544"
+      ],
+      "length": 104000,
+      "title": "Royale With Cheese",
+      "video": false
+     },
+     "title": "Royale With Cheese"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "2469950a-f0ca-425a-bfbc-baf55ea3afde",
+        "name": "Kool & the Gang",
+        "sort-name": "Kool & the Gang",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Kool & the Gang"
+      }
+     ],
+     "id": "94085cc1-f4a4-4f36-9dd2-fdff885f2ac0",
+     "length": 186826,
+     "number": "3",
+     "position": 3,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "2469950a-f0ca-425a-bfbc-baf55ea3afde",
+         "name": "Kool & the Gang",
+         "sort-name": "Kool & the Gang",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Kool & the Gang"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1973-09-09",
+      "id": "afd7680d-0df0-41d8-8d80-318090702f90",
+      "isrcs": [
+       "USPR37308011",
+       "USRHD0708244"
+      ],
+      "length": 185186,
+      "title": "Jungle Boogie",
+      "video": false
+     },
+     "title": "Jungle Boogie"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "US soul singer, songwriter, pastor and record producer",
+        "id": "fb7272ba-f130-4f0a-934d-6eeea4c18c9a",
+        "name": "Al Green",
+        "sort-name": "Green, Al",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Al Green"
+      }
+     ],
+     "id": "9dec1038-de74-4741-8409-efaff6d7c373",
+     "length": 197066,
+     "number": "4",
+     "position": 4,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "US soul singer, songwriter, pastor and record producer",
+         "id": "fb7272ba-f130-4f0a-934d-6eeea4c18c9a",
+         "name": "Al Green",
+         "sort-name": "Green, Al",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Al Green"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1971-11",
+      "id": "b3384c19-483c-49ae-94d8-ec00ab56a25b",
+      "isrcs": [
+       "ARF411800301",
+       "GBAFR7100001",
+       "GBAFR7110008",
+       "US2HK0913701",
+       "US2HK0914206",
+       "USHI27100002"
+      ],
+      "length": 197000,
+      "title": "Let’s Stay Together",
+      "video": false
+     },
+     "title": "Let’s Stay Together"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "US surf rock band known for \"Bustin' Surfboards\"",
+        "id": "d557c4bb-253c-4f3b-967f-b6fef3e6db37",
+        "name": "The Tornadoes",
+        "sort-name": "Tornadoes, The",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "The Tornadoes"
+      }
+     ],
+     "id": "13a99e45-e737-47cf-9942-83eee352a51d",
+     "length": 148733,
+     "number": "5",
+     "position": 5,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "US surf rock band known for \"Bustin' Surfboards\"",
+         "id": "d557c4bb-253c-4f3b-967f-b6fef3e6db37",
+         "name": "The Tornadoes",
+         "sort-name": "Tornadoes, The",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "The Tornadoes"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1963",
+      "id": "7a400a5e-7f40-4fd5-9d6f-d168293c4368",
+      "isrcs": [
+       "US29S0800072"
+      ],
+      "length": 148000,
+      "title": "Bustin’ Surfboards",
+      "video": false
+     },
+     "title": "Bustin’ Surfboards"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "rock n roll artist; \"Ricky Nelson\" until 1961",
+        "id": "0b511854-c21c-4af1-9c31-e3fc178ded61",
+        "name": "Rick Nelson",
+        "sort-name": "Nelson, Rick",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Ricky Nelson"
+      }
+     ],
+     "id": "c96b2fd8-66db-4f96-85c9-52a409b369e3",
+     "length": 135133,
+     "number": "6",
+     "position": 6,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "rock n roll artist; \"Ricky Nelson\" until 1961",
+         "id": "0b511854-c21c-4af1-9c31-e3fc178ded61",
+         "name": "Rick Nelson",
+         "sort-name": "Nelson, Rick",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Ricky Nelson"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1958-09-29",
+      "id": "6690a4d2-4dc3-4262-8546-bb666c388418",
+      "isrcs": [
+       "DEU241001259",
+       "USCA20501028",
+       "USEM30000097",
+       "USEM30000116",
+       "USEM30100506",
+       "USEM38700117",
+       "USEM39000213"
+      ],
+      "length": 135000,
+      "title": "Lonesome Town",
+      "video": false
+     },
+     "title": "Lonesome Town"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "b896aa8c-2761-40ce-b485-0e1fffd26167",
+        "name": "Dusty Springfield",
+        "sort-name": "Springfield, Dusty",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Dusty Springfield"
+      }
+     ],
+     "id": "e93b1d91-b339-4358-adbd-c21d375a910e",
+     "length": 148040,
+     "number": "7",
+     "position": 7,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "b896aa8c-2761-40ce-b485-0e1fffd26167",
+         "name": "Dusty Springfield",
+         "sort-name": "Springfield, Dusty",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Dusty Springfield"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1968-11-08",
+      "id": "47da814e-c620-41b9-9ed3-098d6261b74b",
+      "isrcs": [
+       "GBF086800754",
+       "GBF089400040",
+       "GBFO86800754",
+       "GBUM70703630",
+       "USAT20004061",
+       "USAT20301976",
+       "USAT20702465"
+      ],
+      "length": 146706,
+      "title": "Son of a Preacher Man",
+      "video": false
+     },
+     "title": "Son of a Preacher Man"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "PT",
+        "disambiguation": "",
+        "id": "8b7382a9-2c21-47a1-bd84-0495bc4dad0e",
+        "name": "Maria de Medeiros",
+        "sort-name": "Medeiros, Maria de",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " and ",
+       "name": "Maria de Medeiros"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor, producer & singer",
+        "id": "a60fa7b7-ec5c-4c0a-bec2-f1e2ae8eb4f3",
+        "name": "Bruce Willis",
+        "sort-name": "Willis, Bruce",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " / ",
+       "name": "Bruce Willis"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "Californian Surf Rock band",
+        "id": "441b8d20-8f8e-4d02-985e-b0e69936b7b7",
+        "name": "The Centurions",
+        "sort-name": "Centurions, The",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "The Centurions"
+      }
+     ],
+     "id": "650faaf0-9254-4ce2-ad4f-9bfb5c24d632",
+     "length": 151200,
+     "number": "8",
+     "position": 8,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "PT",
+         "disambiguation": "",
+         "id": "8b7382a9-2c21-47a1-bd84-0495bc4dad0e",
+         "name": "Maria de Medeiros",
+         "sort-name": "Medeiros, Maria de",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "Maria de Medeiros"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor, producer & singer",
+         "id": "a60fa7b7-ec5c-4c0a-bec2-f1e2ae8eb4f3",
+         "name": "Bruce Willis",
+         "sort-name": "Willis, Bruce",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " / ",
+        "name": "Bruce Willis"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "Californian Surf Rock band",
+         "id": "441b8d20-8f8e-4d02-985e-b0e69936b7b7",
+         "name": "The Centurions",
+         "sort-name": "Centurions, The",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "The Centurions"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1994-09-26",
+      "id": "f649b36a-4b43-4054-8d5a-cf4782922663",
+      "isrcs": [
+       "USMC10110714"
+      ],
+      "length": 151000,
+      "title": "Zed’s Dead, Baby / Bullwinkle, Part II",
+      "video": false
+     },
+     "title": "Zed’s Dead, Baby / Bullwinkle Part II"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": null,
+        "disambiguation": "",
+        "id": "621a2e58-1aec-4790-ac5e-40741eb77948",
+        "name": "Jerome Patrick Hoban",
+        "sort-name": "Hoban, Jerome Patrick",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " / ",
+       "name": "Jerome Patrick Hoban"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "592a3b6d-c42b-4567-99c9-ecf63bd66499",
+        "name": "Chuck Berry",
+        "sort-name": "Berry, Chuck",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Chuck Berry"
+      }
+     ],
+     "id": "7820e87a-e204-4a91-b07d-a331973bab1d",
+     "length": 193666,
+     "number": "9",
+     "position": 9,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": null,
+         "disambiguation": "",
+         "id": "621a2e58-1aec-4790-ac5e-40741eb77948",
+         "name": "Jerome Patrick Hoban",
+         "sort-name": "Hoban, Jerome Patrick",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "Jerome Patrick Hoban"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "actress",
+         "id": "a7022764-95fb-46af-a7d6-90056746451a",
+         "name": "Uma Thurman",
+         "sort-name": "Thurman, Uma",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " / ",
+        "name": "Uma Thurman"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "592a3b6d-c42b-4567-99c9-ecf63bd66499",
+         "name": "Chuck Berry",
+         "sort-name": "Berry, Chuck",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Chuck Berry"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1994-09-26",
+      "id": "05da1733-00d2-402d-a647-5a03a1c72f3e",
+      "isrcs": [
+       "USMC10110717"
+      ],
+      "length": 193666,
+      "title": "Jack Rabbit Slims Twist Contest / You Never Can Tell",
+      "video": false
+     },
+     "title": "Jack Rabbit Slims Twist Contest / You Never Can Tell"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "120e728a-4078-47b7-a31c-d581ade28bde",
+        "name": "Urge Overkill",
+        "sort-name": "Urge Overkill",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Urge Overkill"
+      }
+     ],
+     "id": "1f773a6a-4ce9-47f1-8f04-67ac844c37e5",
+     "length": 190360,
+     "number": "10",
+     "position": 10,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "120e728a-4078-47b7-a31c-d581ade28bde",
+         "name": "Urge Overkill",
+         "sort-name": "Urge Overkill",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Urge Overkill"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1992",
+      "id": "6b48ce08-c98b-40a0-8b1b-030c6c9ba49a",
+      "isrcs": [
+       "ES5709668268",
+       "GBCKK9504816",
+       "USTG39208601"
+      ],
+      "length": 190000,
+      "title": "Girl, You’ll Be a Woman Soon",
+      "video": false
+     },
+     "title": "Girl, You’ll Be a Woman Soon"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "f8276a46-0c87-4d2f-a0d3-f22900f9cbfe",
+        "name": "Maria McKee",
+        "sort-name": "McKee, Maria",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Maria McKee"
+      }
+     ],
+     "id": "4bba0a5e-3b5b-4516-9432-7ba21d69fa13",
+     "length": 296973,
+     "number": "11",
+     "position": 11,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "f8276a46-0c87-4d2f-a0d3-f22900f9cbfe",
+         "name": "Maria McKee",
+         "sort-name": "McKee, Maria",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Maria McKee"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1993",
+      "id": "7944d365-6320-4c56-900c-35068f021718",
+      "isrcs": [
+       "USUMG0000558"
+      ],
+      "length": 296960,
+      "title": "If Love Is a Red Dress (Hang Me in Rags)",
+      "video": false
+     },
+     "title": "If Love Is a Red Dress (Hang Me in Rags)"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American character actor, generally known for playing villains",
+        "id": "3acb7f3e-c5fa-425f-9a53-2ead0c8ae9e5",
+        "name": "Peter Greene",
+        "sort-name": "Greene, Peter",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " and ",
+       "name": "Peter Greene"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "9e866c32-6cb6-465a-95ca-634cbd3e9b2a",
+        "name": "Duane Whitaker",
+        "sort-name": "Whitaker, Duane",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " / ",
+       "name": "Duane Whitaker"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "50s/60s US instrumental rock'n'roll band",
+        "id": "91d44319-f666-4605-9926-8d26bac3416f",
+        "name": "The Revels",
+        "sort-name": "Revels, The",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "The Revels"
+      }
+     ],
+     "id": "00ab6907-f163-4992-8564-5038d609d922",
+     "length": 132066,
+     "number": "12",
+     "position": 12,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American character actor, generally known for playing villains",
+         "id": "3acb7f3e-c5fa-425f-9a53-2ead0c8ae9e5",
+         "name": "Peter Greene",
+         "sort-name": "Greene, Peter",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "Peter Greene"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "9e866c32-6cb6-465a-95ca-634cbd3e9b2a",
+         "name": "Duane Whitaker",
+         "sort-name": "Whitaker, Duane",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " / ",
+        "name": "Duane Whitaker"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "50s/60s US instrumental rock'n'roll band",
+         "id": "91d44319-f666-4605-9926-8d26bac3416f",
+         "name": "The Revels",
+         "sort-name": "Revels, The",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "The Revels"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1994-09-26",
+      "id": "7090d2a7-13d7-4b9b-9cd0-8b17e31ffe05",
+      "isrcs": [
+       "USMC10110715"
+      ],
+      "length": 132000,
+      "title": "Bring Out the Gimp / Comanche",
+      "video": false
+     },
+     "title": "Bring Out the Gimp / Comanche"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "",
+        "id": "8f0c7db9-6d1c-446b-913c-b5c6811ca6fc",
+        "name": "The Statler Brothers",
+        "sort-name": "Statler Brothers, The",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "The Statler Brothers"
+      }
+     ],
+     "id": "aea91041-f587-44c4-ad22-7f79d6317391",
+     "length": 145466,
+     "number": "13",
+     "position": 13,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "",
+         "id": "8f0c7db9-6d1c-446b-913c-b5c6811ca6fc",
+         "name": "The Statler Brothers",
+         "sort-name": "Statler Brothers, The",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "The Statler Brothers"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1966-04",
+      "id": "39b16495-6e17-4710-a92e-cae93cc46dfd",
+      "isrcs": [
+       "USF077500010",
+       "USG4X1600443",
+       "USPR37507134",
+       "USSM10021719",
+       "USSM10802952",
+       "USSM16500015",
+       "USSM16501092",
+       "USSM19927115"
+      ],
+      "length": 141000,
+      "title": "Flowers on the Wall",
+      "video": false
+     },
+     "title": "Flowers on the Wall"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor",
+        "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+        "name": "Samuel L. Jackson",
+        "sort-name": "Jackson, Samuel L.",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": " and ",
+       "name": "Samuel L. Jackson"
+      },
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor and singer",
+        "id": "94f4c61e-5cf3-4cba-ab3e-9bd5be99f6ab",
+        "name": "John Travolta",
+        "sort-name": "Travolta, John",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "John Travolta"
+      }
+     ],
+     "id": "59ba4801-e0bf-4a14-bae5-1f9e978ff38c",
+     "length": 62560,
+     "number": "14",
+     "position": 14,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor and singer",
+         "id": "94f4c61e-5cf3-4cba-ab3e-9bd5be99f6ab",
+         "name": "John Travolta",
+         "sort-name": "Travolta, John",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": " and ",
+        "name": "John Travolta"
+       },
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor",
+         "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+         "name": "Samuel L. Jackson",
+         "sort-name": "Jackson, Samuel L.",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Samuel L. Jackson"
+       }
+      ],
+      "disambiguation": "dialogue excerpt from “Pulp Fiction”",
+      "first-release-date": "1994-09-26",
+      "id": "df0af428-5b32-4c4c-9233-20b15561d8d4",
+      "isrcs": [
+       "USMC10200816"
+      ],
+      "length": 62000,
+      "title": "Personality Goes a Long Way",
+      "video": false
+     },
+     "title": "Personality Goes a Long Way"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "instrumental surf rock band",
+        "id": "519ffb10-8132-4403-a4fd-7b5d00c4e52f",
+        "name": "The Lively Ones",
+        "sort-name": "Lively Ones, The",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "The Lively Ones"
+      }
+     ],
+     "id": "6acb4762-49ad-4b36-9345-0730a40a6516",
+     "length": 199866,
+     "number": "15",
+     "position": 15,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "instrumental surf rock band",
+         "id": "519ffb10-8132-4403-a4fd-7b5d00c4e52f",
+         "name": "The Lively Ones",
+         "sort-name": "Lively Ones, The",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "The Lively Ones"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "1963",
+      "id": "cf630eff-b387-48b4-8281-81cc2e10cb6a",
+      "isrcs": [
+       "USRH10408704",
+       "USRH10721330"
+      ],
+      "length": 199560,
+      "title": "Surf Rider",
+      "video": false
+     },
+     "title": "Surf Rider"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "US",
+        "disambiguation": "American actor",
+        "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+        "name": "Samuel L. Jackson",
+        "sort-name": "Jackson, Samuel L.",
+        "type": "Person",
+        "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+       },
+       "joinphrase": "",
+       "name": "Samuel L. Jackson"
+      }
+     ],
+     "id": "d8be52a1-20e4-4a2a-a25b-c8899a0bf6db",
+     "length": 52066,
+     "number": "16",
+     "position": 16,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "US",
+         "disambiguation": "American actor",
+         "id": "a1c82f09-cc3a-4c94-a518-cba50d9bfab1",
+         "name": "Samuel L. Jackson",
+         "sort-name": "Jackson, Samuel L.",
+         "type": "Person",
+         "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+        },
+        "joinphrase": "",
+        "name": "Samuel L. Jackson"
+       }
+      ],
+      "disambiguation": "dialogue excerpt from “Pulp Fiction”",
+      "first-release-date": "1994-09-26",
+      "id": "6fd25f63-e244-47c0-a8d6-324c6cc7fcba",
+      "isrcs": [
+       "USMC10110716"
+      ],
+      "length": 52000,
+      "title": "Ezekiel 25:17",
+      "video": false
+     },
+     "title": "Ezekiel 25:17"
+    }
+   ]
+  }
+ ],
+ "packaging": "Jewel Case",
+ "packaging-id": "ec27701a-4a22-37f4-bfac-6616e0f9750a",
+ "quality": "normal",
+ "release-events": [
+  {
+   "area": {
+    "disambiguation": "",
+    "id": "8a754a16-0027-3a29-b6d7-2b40ea0481ed",
+    "iso-3166-1-codes": [
+     "GB"
+    ],
+    "name": "United Kingdom",
+    "sort-name": "United Kingdom",
+    "type": null,
+    "type-id": null
+   },
+   "date": "1994-09-26"
+  }
+ ],
+ "release-group": {
+  "artist-credit": [
+   {
+    "artist": {
+     "country": null,
+     "disambiguation": "add compilations to this artist",
+     "id": "89ad4ac3-39f7-470e-963a-56509c546377",
+     "name": "Various Artists",
+     "sort-name": "Various Artists",
+     "type": "Other",
+     "type-id": "ac897045-5043-3294-969b-187360e45d86"
+    },
+    "joinphrase": "",
+    "name": "Various Artists"
+   }
+  ],
+  "disambiguation": "",
+  "first-release-date": "1994-09-26",
+  "id": "1703cd63-9401-33c0-87c6-50c4ba2e0ba8",
+  "primary-type": "Album",
+  "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+  "secondary-type-ids": [
+   "22a628ad-c082-3c4f-b1b6-d41665107b88"
+  ],
+  "secondary-types": [
+   "Soundtrack"
+  ],
+  "title": "Pulp Fiction: Music From the Motion Picture"
+ },
+ "status": "Official",
+ "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+ "text-representation": {
+  "language": "eng",
+  "script": "Latn"
+ },
+ "title": "Pulp Fiction: Music From the Motion Picture"
+}

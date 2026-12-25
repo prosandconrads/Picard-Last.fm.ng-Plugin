@@ -60,6 +60,8 @@ string.
 """
 from picard import log
 
+from . import settings
+from .actions import RefreshLastFmTags
 from .compat import IS_PICARD_V3 as _IS_PICARD_V3
 from .meta import (
     PLUGIN_API_VERSIONS,
@@ -143,14 +145,37 @@ def _album_metadata_processor_v3(api, album, metadata, release_node):
     _run_album_processor(album, metadata, release_node, api=api)
 
 
+def _keep_settings_in_picard_config(api):
+    """
+    Picard 3 removes the plugin folder, and with it a ``config.ini`` kept
+    there, when the plugin is uninstalled or reinstalled. Keep the user's
+    settings in Picard's own configuration instead, where they survive that.
+    """
+    section = getattr(api, 'plugin_config', None)
+    if section is None or not hasattr(section, 'register_option'):
+        return
+    try:
+        settings.set_user_store(settings.PicardConfigStore(section))
+    except Exception as exc:
+        # unusable saved settings: run on the defaults, the options page
+        # shows the saved text so it can be corrected
+        log.error('Last.fm.ng: cannot apply the saved settings: %s', exc)
+
+
 def enable(api):
     """Picard 3.0 Plugin API v3 entry point."""
+    _keep_settings_in_picard_config(api)
     api.register_track_metadata_processor(_track_metadata_processor_v3)
     api.register_album_metadata_processor(_album_metadata_processor_v3)
     if hasattr(api, 'register_script_function'):
         api.register_script_function(func_set2, 'set2')
     if LastFMOptionsPage is not None and hasattr(api, 'register_options_page'):
         api.register_options_page(LastFMOptionsPage)
+    if RefreshLastFmTags is not None:
+        if hasattr(api, 'register_album_action'):
+            api.register_album_action(RefreshLastFmTags)
+        if hasattr(api, 'register_track_action'):
+            api.register_track_action(RefreshLastFmTags)
 
 
 def disable(api=None):
@@ -170,6 +195,8 @@ if not _IS_PICARD_V3:
     func_set2.__module__ = __name__
     if LastFMOptionsPage is not None:
         LastFMOptionsPage.__module__ = __name__
+    if RefreshLastFmTags is not None:
+        RefreshLastFmTags.__module__ = __name__
 
     register_track_metadata_processor(track_metadata_processor)
     register_album_metadata_processor(album_metadata_processor)
@@ -179,5 +206,16 @@ if not _IS_PICARD_V3:
         try:
             from picard.ui.options import register_options_page
             register_options_page(LastFMOptionsPage)
+        except ImportError:
+            pass
+
+    if RefreshLastFmTags is not None:
+        try:
+            from picard.ui.itemviews import (
+                register_album_action,
+                register_track_action,
+            )
+            register_album_action(RefreshLastFmTags)
+            register_track_action(RefreshLastFmTags)
         except ImportError:
             pass

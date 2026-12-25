@@ -2,9 +2,19 @@ import os
 import re
 
 try:
-    from configparser import ConfigParser, NoOptionError, NoSectionError
+    from configparser import (
+        ConfigParser,
+        Error as ConfigError,
+        NoOptionError,
+        NoSectionError,
+    )
 except ImportError:
-    from .vendor.configparser import ConfigParser, NoOptionError, NoSectionError
+    from .vendor.configparser import (
+        ConfigParser,
+        Error as ConfigError,
+        NoOptionError,
+        NoSectionError,
+    )
 
 from picard import log
 
@@ -37,6 +47,11 @@ VALID_TAG_MODES = ('replace', 'append', 'fill_empty')
 
 _RELOAD_LISTENERS = []
 
+# Where the user's own settings live, when that is not ``config.ini`` in the
+# plugin folder. Picard 3 deletes the plugin folder on uninstall, so there the
+# settings are kept in Picard's configuration instead (see PicardConfigStore).
+_USER_STORE = None
+
 
 def register_reload_listener(callback):
     if callback not in _RELOAD_LISTENERS:
@@ -56,10 +71,68 @@ def new_parser():
     return ConfigParser(interpolation=None)
 
 
-def load_config(filenames):
+class PicardConfigStore:
+    """
+    Keeps the user's settings as INI text in Picard's own configuration.
+
+    ``section`` is the plugin's private config section (``api.plugin_config``
+    on Picard 3). The text has the same format as ``config.ini`` and is read
+    on top of ``defaults.ini`` and any ``config.ini`` in the plugin folder.
+    """
+    OPTION = 'user_config'
+    description = "Picard's configuration"
+
+    def __init__(self, section):
+        self.section = section
+        section.register_option(self.OPTION, '')
+
+    def read(self):
+        return self.section[self.OPTION] or ''
+
+    def write(self, text):
+        self.section[self.OPTION] = text
+
+
+def set_user_store(store):
+    """Use ``store`` for the user's settings (``None``: ``config.ini``) and reload."""
+    global _USER_STORE
+    _USER_STORE = store
+    reload_config()
+
+
+def user_store_description():
+    """Where the user's settings are saved, for display."""
+    if _USER_STORE is not None:
+        return _USER_STORE.description
+    return get_user_config_path()
+
+
+def load_config(filenames, user_text=None):
+    """
+    Read the configuration files in order, then the user's settings from the
+    active store. ``user_text`` replaces what the store (or ``config.ini``)
+    holds, which is how new settings are checked before they are saved.
+    """
     cfg = new_parser()
     for filename in filenames:
+        if (
+            user_text is not None
+            and _USER_STORE is None
+            and filename == 'config.ini'
+        ):
+            cfg.read_string(user_text)
+            continue
         cfg = load_config_file(filename, cfg)
+    if _USER_STORE is not None:
+        text = _USER_STORE.read() if user_text is None else user_text
+        if user_text is not None:
+            cfg.read_string(text)
+        elif text.strip():
+            try:
+                cfg.read_string(text)
+            except ConfigError as exc:
+                log.error('Ignoring invalid Last.fm.ng settings in %s: %s',
+                          _USER_STORE.description, exc)
     return cfg
 
 
@@ -183,6 +256,15 @@ class Category:
         return self.category_config('titlecase', 'boolean', True)
 
     @property
+    def album_fallback(self):
+        """Give a track without tags in this category the album's tags."""
+        return self.category_config('album_fallback', 'boolean', True)
+
+    @property
+    def regexp(self):
+        return self.category_config('regexp')
+
+    @property
     def separator(self):
         value = self.category_config('separator')
         if not value:
@@ -196,7 +278,8 @@ class Category:
         Return the metatag to assign the category result to.
         """
         assert scope in ('album', 'track')
-        return self.category_config(f'metatag_{scope}')
+        # an empty value means "do not write this category for the scope"
+        return self.category_config(f'metatag_{scope}') or None
 
     def category_config(self, key, dtype='', default=None):
         value = get_config(f'category-{self.name}', key, dtype)
@@ -211,13 +294,19 @@ class Category:
         if not searchlist:
             regexp = self.category_config('regexp')
             words = get_config('searchlist', self.name)
+            # tags added by the user on top of the built-in list
+            extra = get_config('searchlist-extra', self.name)
 
             # load regexp from category config
             if regexp:
                 searchlist = RegexpSearchlist(regexp)
             # use words for string search list
-            elif words:
-                searchlist = StringSearchlist(words)
+            elif words or extra:
+                searchlist = StringSearchlist(words or '')
+
+            if searchlist is not None:
+                for word in _parse_csv(extra):
+                    searchlist.add_include(word)
 
         if searchlist is not None:
             # exclude 'soundtrack' as a tag
@@ -275,10 +364,15 @@ class Category:
             if score >= threshold
         ]
 
+    def match_tags(self, all_tags):
+        """The tags relevant for this category, whatever their score."""
+        return self._filter_by_searchlist(all_tags)
+
     def filter_tags(self, all_tags):
         # exclude tags not relevant for this category
-        tags = self._filter_by_searchlist(all_tags)
+        return self.apply_threshold(self.match_tags(all_tags))
 
+    def apply_threshold(self, tags):
         # exclude tags below the threshold
         if tags:
             self._log_tags(tags, 'before threshold filter')
@@ -297,6 +391,25 @@ class Category:
             ', '.join([f'{t} ({s})' for t, s in tags[:limit]]),
             ', ...' if len(tags) > limit else '',
         )
+
+
+def unmatched_tags(all_tags):
+    """
+    The ``(tag, score)`` pairs that are on no category's searchlist.
+
+    A tag that is on a list but excluded (``exclude``, ``soundtrack_is_no_genre``)
+    is not returned: it is known, just not wanted.
+    """
+    searchlists = [
+        category.searchlist
+        for category in CATEGORIES
+        if category.searchlist is not None
+    ]
+    return [
+        (tag, score)
+        for tag, score in all_tags
+        if not any(searchlist.match(tag) for searchlist in searchlists)
+    ]
 
 
 def _discover_category_names(cfg):
@@ -319,11 +432,14 @@ LASTFM_KEY = ''
 LASTFM_PATH = '/2.0/'
 ENABLE_COLLECT_UNUSED = False
 ENABLE_IGNORE_FEAT_ARTISTS = False
+ENABLE_SPLIT_ARTISTS = True
+ENABLE_MBID_LOOKUP = True
 DEFAULT_UNKNOWN = 'Unknown'
 MIN_SCORE = 1
 GLOBAL_EXCLUDE = []
 CACHE_ENABLED = True
 CACHE_TTL_DAYS = 14
+CACHE_TTL_DAYS_EMPTY = 1
 ABBREVIATIONS = set()
 DEBUG_STATS = True
 DEBUG_STATS_TRACK = False
@@ -332,46 +448,102 @@ CONFIG = {}
 CATEGORIES = []
 
 
+# Everything _activate() derives from a parsed configuration. Swapping these
+# names in and out is how unsaved settings are tried out (see ``Overrides``).
+_STATE_NAMES = (
+    'config',
+    'LASTFM_HOST', 'LASTFM_PORT', 'LASTFM_KEY',
+    'ENABLE_COLLECT_UNUSED', 'ENABLE_IGNORE_FEAT_ARTISTS',
+    'ENABLE_SPLIT_ARTISTS', 'ENABLE_MBID_LOOKUP',
+    'DEFAULT_UNKNOWN', 'MIN_SCORE', 'GLOBAL_EXCLUDE',
+    'CACHE_ENABLED', 'CACHE_TTL_DAYS', 'CACHE_TTL_DAYS_EMPTY',
+    'ABBREVIATIONS', 'DEBUG_STATS', 'DEBUG_STATS_TRACK', 'DEBUG_STATS_ALBUM',
+    'CONFIG', 'CATEGORIES',
+)
+
+
+def _snapshot():
+    return {name: globals()[name] for name in _STATE_NAMES}
+
+
+def _restore(state):
+    globals().update(state)
+
+
 def reload_config(filenames=None):
     """Load (or reload) configuration files and refresh all settings."""
+    cfg = load_config(filenames or config_files)
+    saved = _snapshot()
+    try:
+        _activate(cfg)
+    except Exception:
+        # e.g. a typo in a number: keep the settings that were active
+        _restore(saved)
+        raise
+
+    # From http://www.last.fm/api/tos, 2011-07-30
+    # 4.4 (...) You will not make more than 5 requests per originating IP address
+    # per second, averaged over a 5 minute period, without prior written consent.
+    if ratecontrol is not None and hasattr(ratecontrol, 'set_minimum_delay'):
+        ratecontrol.set_minimum_delay((LASTFM_HOST, LASTFM_PORT), 200)
+
+    for listener in list(_RELOAD_LISTENERS):
+        try:
+            listener()
+        except Exception:
+            log.warning('Error in config reload listener', exc_info=True)
+
+
+def _activate(cfg, quiet=False):
+    """Make ``cfg`` the active configuration."""
     global config
     global LASTFM_HOST, LASTFM_PORT, LASTFM_KEY
     global ENABLE_COLLECT_UNUSED, ENABLE_IGNORE_FEAT_ARTISTS
+    global ENABLE_SPLIT_ARTISTS, ENABLE_MBID_LOOKUP
     global DEFAULT_UNKNOWN, MIN_SCORE, GLOBAL_EXCLUDE
-    global CACHE_ENABLED, CACHE_TTL_DAYS
+    global CACHE_ENABLED, CACHE_TTL_DAYS, CACHE_TTL_DAYS_EMPTY
     global ABBREVIATIONS, DEBUG_STATS, DEBUG_STATS_TRACK, DEBUG_STATS_ALBUM
     global CONFIG, CATEGORIES
 
-    config = load_config(filenames or config_files)
+    info = (lambda *args: None) if quiet else log.info
 
-    LASTFM_HOST = config.get('global', 'lastfm_host')
-    LASTFM_PORT = config.getint('global', 'lastfm_port')
-    LASTFM_KEY = config.get('global', 'lastfm_key')
-    log.info('host: %s:%s', LASTFM_HOST, LASTFM_PORT)
-    log.info('key: %s', _mask_key(LASTFM_KEY))
+    # read everything that can fail before touching the active settings
+    host = cfg.get('global', 'lastfm_host')
+    port = cfg.getint('global', 'lastfm_port')
+    key = cfg.get('global', 'lastfm_key')
+    collect_unused = cfg.getboolean('global', 'collect_unused')
+    ignore_feat_artists = cfg.getboolean('global', 'ignore_feat_artists')
+    default_unknown = cfg.get('global', 'default_unknown').strip()
+    print_stats = cfg.getboolean('global', 'print_tag_stats')
+    print_stats_track = cfg.getboolean('global', 'print_tag_stats_track')
+    print_stats_album = cfg.getboolean('global', 'print_tag_stats_album')
 
-    ENABLE_COLLECT_UNUSED = config.getboolean('global', 'collect_unused')
-    log.info('collect_unused: %s', ENABLE_COLLECT_UNUSED)
-    ENABLE_IGNORE_FEAT_ARTISTS = config.getboolean('global', 'ignore_feat_artists')
-    log.info('ignore_feat_artists: %s', ENABLE_IGNORE_FEAT_ARTISTS)
-    DEFAULT_UNKNOWN = config.get('global', 'default_unknown').strip()
-    log.info('default_unknown: %s', DEFAULT_UNKNOWN)
+    config = cfg
+    LASTFM_HOST, LASTFM_PORT, LASTFM_KEY = host, port, key
+    info('host: %s:%s', LASTFM_HOST, LASTFM_PORT)
+    info('key: %s', _mask_key(LASTFM_KEY))
+
+    ENABLE_COLLECT_UNUSED = collect_unused
+    info('collect_unused: %s', ENABLE_COLLECT_UNUSED)
+    ENABLE_IGNORE_FEAT_ARTISTS = ignore_feat_artists
+    info('ignore_feat_artists: %s', ENABLE_IGNORE_FEAT_ARTISTS)
+    ENABLE_SPLIT_ARTISTS = _get_bool_with_fallback('global', 'split_artist_credits', True)
+    ENABLE_MBID_LOOKUP = _get_bool_with_fallback('global', 'lookup_by_mbid', True)
+    DEFAULT_UNKNOWN = default_unknown
+    info('default_unknown: %s', DEFAULT_UNKNOWN)
     MIN_SCORE = max(0, _get_int_with_fallback('global', 'min_score', 1))
     GLOBAL_EXCLUDE = _parse_csv(get_config('global', 'exclude'))
     CACHE_ENABLED = _get_bool_with_fallback('global', 'cache_enabled', True)
     CACHE_TTL_DAYS = max(0, _get_int_with_fallback('global', 'cache_ttl_days', 14))
+    CACHE_TTL_DAYS_EMPTY = max(
+        0, _get_int_with_fallback('global', 'cache_ttl_days_empty', 1)
+    )
 
     ABBREVIATIONS = parse_abbreviations(get_config('searchlist', 'abbreviations'))
 
-    DEBUG_STATS = config.getboolean('global', 'print_tag_stats')
-    DEBUG_STATS_TRACK = (
-        config.getboolean('global', 'print_tag_stats_track')
-        if DEBUG_STATS else False
-    )
-    DEBUG_STATS_ALBUM = (
-        config.getboolean('global', 'print_tag_stats_album')
-        if DEBUG_STATS else False
-    )
+    DEBUG_STATS = print_stats
+    DEBUG_STATS_TRACK = print_stats_track if DEBUG_STATS else False
+    DEBUG_STATS_ALBUM = print_stats_album if DEBUG_STATS else False
 
     CONFIG = {
         'album': {
@@ -390,23 +562,57 @@ def reload_config(filenames=None):
     }
 
     CATEGORIES = [Category(name) for name in _discover_category_names(config)]
-    log.info('enabled categories: %s', ', '.join([
+    info('enabled categories: %s', ', '.join([
         f'{c.name} ({c.limit})'
         for c in CATEGORIES
         if c.is_enabled is True
     ]))
 
-    # From http://www.last.fm/api/tos, 2011-07-30
-    # 4.4 (...) You will not make more than 5 requests per originating IP address
-    # per second, averaged over a 5 minute period, without prior written consent.
-    if ratecontrol is not None and hasattr(ratecontrol, 'set_minimum_delay'):
-        ratecontrol.set_minimum_delay((LASTFM_HOST, LASTFM_PORT), 200)
 
-    for listener in list(_RELOAD_LISTENERS):
+def _with_updates(cfg, updates):
+    """A copy of ``cfg`` with ``{section: {option: value}}`` applied."""
+    copy = new_parser()
+    copy.read_dict({section: dict(cfg.items(section)) for section in cfg.sections()})
+    for section, options in (updates or {}).items():
+        if not copy.has_section(section):
+            copy.add_section(section)
+        for key, value in options.items():
+            copy.set(section, key, str(value))
+    return copy
+
+
+class Overrides:
+    """
+    Settings to try out without saving them.
+
+    ``with Overrides(updates):`` makes the current configuration plus
+    ``updates`` (and optionally a different text for the user's settings)
+    active for the duration of the block. The options page uses this to
+    preview unsaved changes and to check settings before saving them.
+
+    Raises ``ValueError`` or a configparser error if the result is unusable.
+    """
+
+    def __init__(self, updates=None, user_text=None):
+        saved = _snapshot()
         try:
-            listener()
-        except Exception:
-            log.warning('Error in config reload listener', exc_info=True)
+            base = config
+            if user_text is not None:
+                base = load_config(config_files, user_text=user_text)
+            _activate(_with_updates(base, updates), quiet=True)
+            self._state = _snapshot()
+        finally:
+            _restore(saved)
+        self._saved = []
+
+    def __enter__(self):
+        self._saved.append(_snapshot())
+        _restore(self._state)
+        return self
+
+    def __exit__(self, *exc_info):
+        _restore(self._saved.pop())
+        return False
 
 
 _SECTION_RE = re.compile(r'^\s*\[([^\]]+)\]\s*$')
@@ -422,11 +628,17 @@ def update_ini_text(text, updates):
     them. Missing options are appended to their section, missing sections to
     the end of the file.
     """
+    newline = '\r\n' if '\r\n' in text else '\n'
+
+    def as_text(value):
+        # further lines of a value have to be indented to belong to it
+        lines = [line.strip() for line in str(value).splitlines() if line.strip()]
+        return f'{newline}    '.join(lines)
+
     pending = {
-        section: {key.lower(): (key, str(value)) for key, value in options.items()}
+        section: {key.lower(): (key, as_text(value)) for key, value in options.items()}
         for section, options in updates.items()
     }
-    newline = '\r\n' if '\r\n' in text else '\n'
     out = []
     current = None
     skip_continuation = False
@@ -495,13 +707,18 @@ def effective_value(section, option):
 def _same_value(current, new):
     if current is None:
         return False
-    current, new = current.strip(), str(new).strip()
+    # line breaks and spacing inside a value (long tag lists) are not a change
+    current, new = ' '.join(current.split()), ' '.join(str(new).split())
     if current == new:
         return True
     states = ConfigParser.BOOLEAN_STATES
     if current.lower() in states and new.lower() in states:
         return states[current.lower()] == states[new.lower()]
-    return False
+    try:
+        # "0.50" and "0.5" are the same threshold
+        return float(current) == float(new)
+    except ValueError:
+        return False
 
 
 def changed_only(updates):
@@ -509,7 +726,11 @@ def changed_only(updates):
     changed = {}
     for section, options in updates.items():
         for key, value in options.items():
-            if not _same_value(effective_value(section, key), value):
+            current = effective_value(section, key)
+            if current is None and not str(value).strip():
+                # nothing set and nothing entered
+                continue
+            if not _same_value(current, value):
                 changed.setdefault(section, {})[key] = value
     return changed
 
@@ -523,26 +744,76 @@ def _read_text(path):
             return fh.read(), 'latin_1'
 
 
+def get_user_config_text():
+    """The user's own settings as INI text (empty if there are none yet)."""
+    if _USER_STORE is not None:
+        return _USER_STORE.read()
+    path = get_user_config_path()
+    if not os.path.exists(path):
+        return ''
+    return _read_text(path)[0]
+
+
+def _write_user_config_text(text, path=None):
+    if path is None and _USER_STORE is not None:
+        _USER_STORE.write(text)
+        return
+    user_path = path or get_user_config_path()
+    encoding = 'utf-8'
+    if os.path.exists(user_path):
+        encoding = _read_text(user_path)[1]
+        try:
+            text.encode(encoding)
+        except UnicodeEncodeError:
+            encoding = 'utf-8'
+    parent = os.path.dirname(user_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(user_path, 'w', encoding=encoding, newline='') as fh:
+        fh.write(text)
+
+
+def set_user_config_text(text):
+    """Replace the user's own settings with ``text`` and reload."""
+    if text != get_user_config_text():
+        _write_user_config_text(text)
+    reload_config()
+
+
+def check_user_config(updates=None, user_text=None):
+    """
+    Return a message describing why the settings would not work, or ``None``.
+
+    ``user_text`` is the complete text of the user's settings as it would be
+    saved, ``updates`` the single options that would be written on top.
+    """
+    try:
+        if user_text is not None and updates:
+            user_text = update_ini_text(user_text, updates)
+            updates = None
+        Overrides(updates, user_text=user_text)
+    except Exception as exc:
+        return str(exc).strip() or exc.__class__.__name__
+    return None
+
+
 def save_user_config(updates, path=None):
     """
-    Persist a dict of ``{section: {option: value}}`` into ``config.ini``
-    and immediately reload active configuration.
+    Persist a dict of ``{section: {option: value}}`` into the user's settings
+    (``config.ini``, or Picard's configuration on Picard 3) and immediately
+    reload the active configuration.
 
-    The file is edited in place, so hand-written comments and settings that
+    The text is edited in place, so hand-written comments and settings that
     are not part of ``updates`` are preserved.
     """
-    user_path = path or get_user_config_path()
-    text, encoding = '', 'utf-8'
-    if os.path.exists(user_path):
-        text, encoding = _read_text(user_path)
+    if path is None:
+        text = get_user_config_text()
+    else:
+        text = _read_text(path)[0] if os.path.exists(path) else ''
 
     new_text = update_ini_text(text, updates)
     if new_text != text:
-        parent = os.path.dirname(user_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(user_path, 'w', encoding=encoding, newline='') as fh:
-            fh.write(new_text)
+        _write_user_config_text(new_text, path)
 
     if path is None:
         reload_config()

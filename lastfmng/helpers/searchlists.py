@@ -102,7 +102,10 @@ class RegexpSearchlist(ListSearchlist):
         self.regexp = re.compile(regexp)
 
     def match(self, value):
-        return bool(self.regexp.match(value.strip()))
+        if self.regexp.match(value.strip()):
+            return True
+        # single tags added on top of the pattern
+        return super().match(value)
 
     def __repr__(self):
         return "<{}('{}')>".format(

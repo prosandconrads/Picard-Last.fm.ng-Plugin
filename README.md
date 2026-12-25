@@ -26,9 +26,12 @@ They were invaluable as a starting point.
  - Picard Options page (**Options → Plugins → Last.fm.ng**) with live config reload, plus comprehensive INI-file configuration
  - Per-category tag writing modes (`replace`, `append`, `fill_empty`) and per-category `default_unknown` (leave empty to keep metatags unset)
  - Configurable album/track weights, minimum tag score, wildcard searchlist matching (`*`/`?`), global/per-category tag exclusions, and custom user-defined `[category-*]` sections
- - Persistent SQLite disk cache with configurable TTL to speed up re-tagging
+ - Persistent SQLite disk cache with configurable TTL to speed up re-tagging; items Last.fm had no tags for are retried after a day
  - Save tags as multiple tags or combined into a string
- - Ignore featured artists when looking up Last.fm tags
+ - Every credited artist is looked up on their own ("A & B" as A and as B), by MusicBrainz ID first and by name second; featured artists can be ignored
+ - Tracks without tags of their own in a category get the album's
+ - A category editor, a preview that explains where each tag ended up, and a list of the Last.fm tags your categories miss, all in the options page
+ - "Refresh Last.fm tags" in the context menu of albums and tracks
 
 Please see the "How it works" section for a better understanding on what
 the plugin does.
@@ -59,9 +62,11 @@ The same from a terminal:
 
 Picard reads ``MANIFEST.toml`` and ``__init__.py`` from the top level of the
 repository; the plugin code itself is in the ``lastfmng`` folder. Updating is
-done from the same "Plugins" page and keeps your ``config.ini``. Uninstalling
-removes the plugin folder including ``config.ini``, so keep a copy if you
-customized it.
+done from the same "Plugins" page.
+
+On Picard 3 your settings are kept in Picard's own configuration, not in the
+plugin folder, so they survive updating, uninstalling and reinstalling the
+plugin (unless you tell Picard to remove the plugin's settings as well).
 
 ### Picard 2
 
@@ -103,34 +108,78 @@ Sorry for the inconvenience.
 
 ## Configuration
 
-Common settings (API key, featured artist handling, fallback string, minimum
-tag score, existing-tag mode, disk cache, enabled categories, and live config
-reload) can be adjusted directly in Picard under
-**Options → Plugins → Last.fm.ng**.
+Everything can be set in Picard under **Options → Plugins → Last.fm.ng**:
 
-For full customization, the plugin uses INI files. The provided ``defaults.ini``
-contains all available settings (including `[weights]`, `[category-*]`,
-`[searchlist]`, and `[translations]`).
+- **General**: API key, how artists are looked up, the fallback string, the
+  minimum tag score, what happens to existing tags, the disk cache and which
+  categories are enabled.
+- **Categories**: per category the number of tags, the minimum share of the
+  best tag (``threshold``), the tags written for tracks and albums, the
+  separator, sorting and title case, whether tracks fall back to the album's
+  tags, plus tags to accept in addition to the built-in list and tags to
+  exclude.
+- **Unused tags**: the Last.fm tags that were found while tagging but are on
+  no category's list, most used first. Select some and add them to a
+  category, or ignore them for good. Collecting them is off by default.
+- **Preview**: pick a loaded album (or one of its tracks, or type an artist
+  and title) to see which tags it would get, including the changes you have
+  not saved yet. Every Last.fm tag is listed with its relative score and what
+  happened to it: used, too rare, over the limit, moved to another category,
+  or on no list at all.
+- **Advanced**: your settings as text, in the format of ``defaults.ini``, for
+  everything the other tabs do not offer.
 
-To customize settings create a new empty file called ``config.ini`` with only
-the settings you want to change. There is no need to copy the defaults!
-If a ``config.ini`` file is found, it will be loaded after ``defaults.ini``
-overwriting the default settings with yours.
+The options page only writes the settings you actually change and leaves the
+rest, including your comments, as it is. Settings that would not work (a
+typo in a number, a broken pattern) are refused with a message instead of
+being saved.
 
-``config.ini`` lives next to ``defaults.ini`` in the plugin's ``lastfmng``
-folder; the "Open config.ini" button on the options page creates and opens it.
-The options page only writes the settings you actually change there and
-leaves the rest of the file, including your comments, as it is.
+### Where the settings are
+
+The provided ``defaults.ini`` contains all available settings (including
+`[weights]`, `[category-*]`, `[searchlist]` and `[translations]`). Do not
+edit it: it is replaced with every update. Your own settings only need to
+contain what you want to change.
+
+- **Picard 3** keeps them in Picard's configuration. Edit them on the
+  Advanced tab.
+- **Picard 2** keeps them in ``config.ini`` next to ``defaults.ini`` in the
+  plugin's ``lastfmng`` folder. Edit them on the Advanced tab or in the file
+  ("Open config.ini" creates and opens it).
+
+A ``config.ini`` in the plugin folder is read on Picard 3 as well, before the
+settings from Picard's configuration, but Picard deletes it when the plugin
+is uninstalled.
 
 Changes to ``[translations]``, ``min_score`` or the searchlists apply to tags
 that are already in the disk cache as well; the cache stores the tags as
 Last.fm returned them.
 
-You can also add custom categories by defining a new `[category-<name>]`
-section together with a matching entry in `[searchlist]` (or a `regexp` option).
-Searchlists and `exclude` lists support `*` and `?` wildcards.
+### Adding tags and categories
 
-**Make sure you save the files in UTF-8 encoding!**
+To accept more tags in a category without replacing its built-in list, add
+them on the Categories tab, or by hand:
+
+    [searchlist-extra]
+    genre = phonk, hyperpop
+
+A ``[searchlist]`` entry replaces the built-in list of that category as a
+whole. You can also add custom categories by defining a new
+`[category-<name>]` section together with a matching entry in `[searchlist]`
+(or a `regexp` option). Searchlists and `exclude` lists support `*` and `?`
+wildcards.
+
+**If you edit ``config.ini`` in an editor, save it in UTF-8 encoding!**
+
+### Refreshing tags
+
+Answers from Last.fm are cached for 14 days (``cache_ttl_days``); albums,
+tracks and artists Last.fm had no tags for are asked for again after one day
+(``cache_ttl_days_empty``), because new releases gain tags over time.
+
+To fetch the tags of an album again right away, select it (or some of its
+tracks) and choose **Refresh Last.fm tags** from the context menu, in the
+"Plugins" submenu. That drops what was cached for this album and reloads it.
 
 
 ### Naming rules
@@ -205,7 +254,7 @@ So the collection of last.fm-tags also happens in two steps: once for the
 album and for each track.
 
 - In the per-track call for each track the last.fm-tags for the track's
-  artist and the track itself is fetched from last.fm.
+  artists and the track itself is fetched from last.fm.
 
 - In the per-album call the last.fm-tags for album title is fetched.
   To cover both compilations and single artist albums, all artists appearing
@@ -216,6 +265,29 @@ album and for each track.
   album.
 
 Data fetched from last.fm is cached to avoid redundant API requests.
+
+#### How things are looked up
+
+- **Artists**: every artist credited by MusicBrainz is looked up on their
+  own. A track by "Tim Roth and Amanda Plummer" gets the tags of both people
+  instead of those of an artist of that name, who does not exist on Last.fm.
+  Together the artists of one track count like a single artist. Set
+  ``split_artist_credits = False`` to look up the credit as one name, and
+  ``ignore_feat_artists = True`` to leave out artists behind a "feat.".
+
+  Artists are asked for by MusicBrainz ID first, which finds them when
+  Last.fm knows them under another name than MusicBrainz, and by name if the
+  ID finds nothing (``lookup_by_mbid``). Note that Last.fm keeps one page per
+  artist *name*: different artists sharing a name still share their tags.
+
+- **Tracks and albums** are looked up by title and artist name; Last.fm does
+  not answer tag requests for them by MusicBrainz ID. If the complete artist
+  credit finds nothing, the first credited artist is tried.
+
+- MusicBrainz prefers typographic punctuation (``’``, ``‐``, ``…``), Last.fm
+  mostly has the plain forms, so names are sent with ``'``, ``-`` and
+  ``...``. "Sweet Child o’ Mine" has no tags on Last.fm, "Sweet Child o'
+  Mine" does.
 
 
 ### Step 2
@@ -345,9 +417,14 @@ that Picard maps certain variable names to metatags it writes to files:
 
   https://picard.musicbrainz.org/docs/tags/
 
-The ``metatag_album`` parameter in ``config.ini`` is only available for the
-categories grouping, genre and mood and is used for the result of the
-per-album tagging.
+The ``metatag_album`` parameter is used for the result of the per-album
+tagging.
+
+A track that ends up without any tag in a category gets the album's value
+for that category instead of the ``default_unknown`` text: a track nobody
+tagged with a mood still gets the mood of its album. Set
+``album_fallback = False`` for a category (or in ``[category-defaults]``) to
+switch that off.
 
 
 ### Differences to Last.fm.Plus
@@ -366,6 +443,31 @@ lists anyway.
 The "year" metatag is disabled for now.
 
 Last.fm.Plus only uses the per-track trigger.
+
+
+## Development
+
+The unit tests need nothing but Python:
+
+    python -m unittest discover -s test
+
+They replace Picard and Qt with small stand-ins, so they cannot tell whether
+the plugin works inside Picard. That is what ``test/integration`` is for: it
+loads the plugin with Picard's own plugin loader, web service and album
+objects (only the main window is a mock), loads albums, and uses the options
+page and the context menu action. It needs a checkout of Picard and its
+requirements:
+
+    git clone --depth 1 --branch release-3.0.6 https://github.com/metabrainz/picard
+    pip install -r picard/requirements.txt
+    python test/integration/run_picard3.py picard
+
+``run_picard2.py`` does the same for a 2.x checkout. Both run in CI.
+
+Last.fm is replaced by recorded answers (``test/integration/fixtures``), so
+the runs are repeatable and do not depend on the service. After a change to
+what the plugin asks Last.fm, record them again with ``--record``, which
+talks to the real API and stores what comes back.
 
 
 ## Disclaimer

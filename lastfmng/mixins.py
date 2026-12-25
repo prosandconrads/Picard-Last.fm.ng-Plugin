@@ -1,10 +1,6 @@
-from contextlib import closing
-import os
-
 from picard import log
-from picard.const import USER_PLUGIN_DIR
 
-from . import settings
+from . import settings, unused
 from .helpers.tags import apply_tag_weight
 
 
@@ -36,7 +32,8 @@ class CollectUnusedMixin:
     def collect_unused(self):
         """
         Collect toptags not matched by any category searchlist.
-        Useful for discovering new genres/groupings used on Last.fm.
+        Useful for discovering new genres/groupings used on Last.fm; the
+        options page lists them and can add them to a category.
         """
         log.debug('collecting unused toptags...')
         all_tags = apply_tag_weight(
@@ -46,41 +43,6 @@ class CollectUnusedMixin:
             (self.toptags['all_track'], 1),
             (self.toptags['all_artist'], 1)
         )
-
-        searchlists = [
-            category.searchlist
-            for category in settings.CATEGORIES
-            if category.searchlist is not None
-        ]
-        unknown_toptags = [
-            (tag, score)
-            for tag, score in all_tags
-            if not any(tag in searchlist for searchlist in searchlists)
-        ]
-        if not unknown_toptags:
-            return
-
-        dbfile = os.path.join(USER_PLUGIN_DIR, 'lastfmng.db')
-        log.debug('opening database: %s', dbfile)
-
-        try:
-            import sqlite3
-        except ImportError:
-            log.warning('sqlite3 is not available; cannot collect unused toptags')
-            return
-
-        try:
-            with closing(sqlite3.connect(dbfile)) as conn:
-                with conn:
-                    conn.execute(
-                        'CREATE TABLE IF NOT EXISTS toptags '
-                        '(tag TEXT PRIMARY KEY, score INTEGER)'
-                    )
-                    conn.executemany(
-                        'REPLACE INTO toptags (tag, score) '
-                        'VALUES (?, coalesce('
-                        '(SELECT score FROM toptags WHERE tag = ?), 0) + ?)',
-                        [(tag, tag, score) for tag, score in unknown_toptags],
-                    )
-        except sqlite3.Error as exc:
-            log.warning('Failed to write unused toptags to %s: %s', dbfile, exc)
+        unknown_toptags = settings.unmatched_tags(all_tags)
+        if unknown_toptags:
+            unused.add(unknown_toptags)

@@ -1,0 +1,748 @@
+{
+ "artist-credit": [
+  {
+   "artist": {
+    "country": "GB",
+    "disambiguation": "",
+    "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+    "name": "Florence + the Machine",
+    "sort-name": "Florence and the Machine",
+    "type": "Group",
+    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+   },
+   "joinphrase": "",
+   "name": "Florence + the Machine"
+  }
+ ],
+ "asin": "B002B554TO",
+ "barcode": "602527091068",
+ "country": "XE",
+ "cover-art-archive": {
+  "artwork": true,
+  "back": true,
+  "count": 4,
+  "darkened": false,
+  "front": true
+ },
+ "date": "2009-07-06",
+ "disambiguation": "",
+ "id": "5cecbef0-ba7c-3ffc-8bb6-27d2216ef9df",
+ "label-info": [
+  {
+   "catalog-number": "2709106",
+   "label": {
+    "disambiguation": "imprint of Island Records, a division of Universal Music Group",
+    "id": "dfd92cd3-4888-46d2-b968-328b1feb2642",
+    "label-code": 407,
+    "name": "Island",
+    "sort-name": "Island",
+    "type": "Imprint",
+    "type-id": "b6285b2a-3514-3d43-80df-fcf528824ded"
+   }
+  },
+  {
+   "catalog-number": "2709106",
+   "label": {
+    "disambiguation": "もしもし",
+    "id": "a7311de2-1ab5-4a9a-b4ec-fabe8f01674f",
+    "label-code": 23175,
+    "name": "Moshi Moshi Records",
+    "sort-name": "Moshi Moshi Records",
+    "type": "Original Production",
+    "type-id": "7aaa37fe-2def-3476-b359-80245850062d"
+   }
+  }
+ ],
+ "media": [
+  {
+   "discs": [],
+   "format": "12\" Vinyl",
+   "format-id": "3e9080b0-5e6c-34ab-bd15-f526b6306a64",
+   "id": "0036a43a-b991-3ec8-b258-0d2a1f3b9474",
+   "position": 1,
+   "title": "",
+   "track-count": 13,
+   "track-offset": 0,
+   "tracks": [
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "6b871293-b9ee-3d31-b9a3-ab9ccbbd8258",
+     "length": 252853,
+     "number": "A1",
+     "position": 1,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2008-11-23",
+      "id": "52587f93-2a1d-45fb-a8ba-97aafa2c1f28",
+      "isrcs": [
+       "GBUM70900209",
+       "GBUM71000692"
+      ],
+      "length": 252853,
+      "title": "Dog Days Are Over",
+      "video": false
+     },
+     "title": "Dog Days Are Over"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "324189a1-ae84-3dc2-8fa1-78fd111e8507",
+     "length": 232360,
+     "number": "A2",
+     "position": 2,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-21",
+      "id": "292d1a13-5769-481d-8534-a8e9e6bcbc85",
+      "isrcs": [
+       "GBUM70903474"
+      ],
+      "length": 232360,
+      "title": "Rabbit Heart (Raise It Up)",
+      "video": false
+     },
+     "title": "Rabbit Heart (Raise It Up)"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "1dfee33e-e510-3ddf-877e-df88b00ed87f",
+     "length": 185333,
+     "number": "A3",
+     "position": 3,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "e05c89f5-2976-4f7c-8033-553126bf4440",
+      "isrcs": [
+       "GBUM70904475"
+      ],
+      "length": 185333,
+      "title": "I’m Not Calling You a Liar",
+      "video": false
+     },
+     "title": "I'm Not Calling You a Liar"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "48f86b6c-c5c6-3ff1-85f7-7b920efe7f39",
+     "length": 214053,
+     "number": "A4",
+     "position": 4,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "6587d91b-007f-47d6-aad0-0b22754c31a4",
+      "isrcs": [
+       "GBUM70904473"
+      ],
+      "length": 214053,
+      "title": "Howl",
+      "video": false
+     },
+     "title": "Howl"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "56fbdaac-0014-3e1d-8bc1-21891fe84d5b",
+     "length": 124240,
+     "number": "A5",
+     "position": 5,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "0da856a9-9133-4d39-8d0f-4f2619b308d9",
+      "isrcs": [
+       "GBGEY0800062",
+       "USAT20902469"
+      ],
+      "length": 124240,
+      "title": "Kiss With a Fist",
+      "video": false
+     },
+     "title": "Kiss With a Fist"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "42b09a73-c050-354e-bfb0-2c11b522525c",
+     "length": 218613,
+     "number": "A6",
+     "position": 6,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-07-05",
+      "id": "3219ed7f-c86b-4d59-b97f-aa999c436bc1",
+      "isrcs": [
+       "GBUM70904755"
+      ],
+      "length": 218613,
+      "title": "Girl With One Eye",
+      "video": false
+     },
+     "title": "Girl With One Eye"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "8fbe9f13-0f99-3943-8a21-4b339a05a064",
+     "length": 223826,
+     "number": "B1",
+     "position": 7,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "4187ac87-4d3c-43d8-a699-d05305bc2d4c",
+      "isrcs": [
+       "GBUM70904756"
+      ],
+      "length": 223826,
+      "title": "Drumming Song",
+      "video": false
+     },
+     "title": "Drumming Song"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "49cd823f-4aaf-3efa-9b68-c0dc70156507",
+     "length": 249240,
+     "number": "B2",
+     "position": 8,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "b110ab9a-853c-4c0f-b138-7410465de762",
+      "isrcs": [
+       "GBUM70904476"
+      ],
+      "length": 249240,
+      "title": "Between Two Lungs",
+      "video": false
+     },
+     "title": "Between Two Lungs"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "f493c99a-cfa5-3755-8c89-95e787389577",
+     "length": 255906,
+     "number": "B3",
+     "position": 9,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "2f09c297-35ae-4863-9032-a489567dd7f7",
+      "isrcs": [
+       "GBUM70903473"
+      ],
+      "length": 255906,
+      "title": "Cosmic Love",
+      "video": false
+     },
+     "title": "Cosmic Love"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "91d570cd-6994-3303-9e54-9af71de1d577",
+     "length": 176733,
+     "number": "B4",
+     "position": 10,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-07-05",
+      "id": "1c92738c-2fd8-4c4e-8a50-2dfb08512f72",
+      "isrcs": [
+       "GBUM70904474"
+      ],
+      "length": 176733,
+      "title": "My Boy Builds Coffins",
+      "video": false
+     },
+     "title": "My Boy Builds Coffins"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "7d113d2c-5abb-3cb1-aecd-d732a5928854",
+     "length": 193346,
+     "number": "B5",
+     "position": 11,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-07-05",
+      "id": "169d1261-0f0f-4b3c-874f-2697f20c4bd5",
+      "isrcs": [
+       "GBUM70904757"
+      ],
+      "length": 193346,
+      "title": "Hurricane Drunk",
+      "video": false
+     },
+     "title": "Hurricane Drunk"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "5e708769-bf05-3a0f-87a6-0d6122e41c8a",
+     "length": 280066,
+     "number": "B6",
+     "position": 12,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2009-06-13",
+      "id": "633838f5-84cc-4fb6-a43c-e110139231b8",
+      "isrcs": [
+       "GBUM70903469"
+      ],
+      "length": 280066,
+      "title": "Blinding",
+      "video": false
+     },
+     "title": "Blinding"
+    },
+    {
+     "artist-credit": [
+      {
+       "artist": {
+        "country": "GB",
+        "disambiguation": "",
+        "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+        "name": "Florence + the Machine",
+        "sort-name": "Florence and the Machine",
+        "type": "Group",
+        "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+       },
+       "joinphrase": "",
+       "name": "Florence + the Machine"
+      }
+     ],
+     "id": "d6d04a96-ea14-3eac-857c-4ea640c911bc",
+     "length": 168666,
+     "number": "B7",
+     "position": 13,
+     "recording": {
+      "artist-credit": [
+       {
+        "artist": {
+         "country": "GB",
+         "disambiguation": "",
+         "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+         "name": "Florence + the Machine",
+         "sort-name": "Florence and the Machine",
+         "type": "Group",
+         "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+        },
+        "joinphrase": "",
+        "name": "Florence + the Machine"
+       }
+      ],
+      "disambiguation": "",
+      "first-release-date": "2008-11-23",
+      "id": "261847b5-befc-440a-a4a9-7f17e168f29a",
+      "isrcs": [
+       "GBUM70900237",
+       "GBUM70914310"
+      ],
+      "length": 168666,
+      "title": "You’ve Got the Love",
+      "video": false
+     },
+     "title": "You've Got the Love"
+    }
+   ]
+  }
+ ],
+ "packaging": "Cardboard/Paper Sleeve",
+ "packaging-id": "f7101ce3-0384-39ce-9fde-fbbd0044d35f",
+ "quality": "normal",
+ "release-events": [
+  {
+   "area": {
+    "disambiguation": "",
+    "id": "89a675c2-3e37-3518-b83c-418bad59a85a",
+    "iso-3166-1-codes": [
+     "XE"
+    ],
+    "name": "Europe",
+    "sort-name": "Europe",
+    "type": null,
+    "type-id": null
+   },
+   "date": "2009-07-06"
+  }
+ ],
+ "release-group": {
+  "artist-credit": [
+   {
+    "artist": {
+     "country": "GB",
+     "disambiguation": "",
+     "id": "5fee3020-513b-48c2-b1f7-4681b01db0c6",
+     "name": "Florence + the Machine",
+     "sort-name": "Florence and the Machine",
+     "type": "Group",
+     "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+    },
+    "joinphrase": "",
+    "name": "Florence + the Machine"
+   }
+  ],
+  "disambiguation": "",
+  "first-release-date": "2009-06-13",
+  "id": "50fe703f-173e-496a-9155-b2a495d704e5",
+  "primary-type": "Album",
+  "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+  "secondary-type-ids": [],
+  "secondary-types": [],
+  "title": "Lungs"
+ },
+ "status": "Official",
+ "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+ "text-representation": {
+  "language": "eng",
+  "script": "Latn"
+ },
+ "title": "Lungs"
+}

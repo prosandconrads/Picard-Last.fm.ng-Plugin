@@ -60,6 +60,8 @@ class App(QtWidgets.QApplication):
 
 
 app = App(sys.argv[:1])
+# With no main window, closing the first modal dialog must not quit Qt.
+app.setQuitOnLastWindowClosed(False)
 unhandled = []
 
 

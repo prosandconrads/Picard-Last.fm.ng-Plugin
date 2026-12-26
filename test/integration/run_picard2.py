@@ -64,6 +64,7 @@ from lastfm_mock import LastFmMock  # noqa: E402
 import scenario  # noqa: E402
 
 app = QtWidgets.QApplication(sys.argv[:1])
+app.setQuitOnLastWindowClosed(False)
 _startup.cancel()
 _watchdog(float(os.environ.get('HARNESS_TIME_LIMIT', '300')), 'the run')
 unhandled = []

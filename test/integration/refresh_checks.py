@@ -52,16 +52,22 @@ def _linked_files(s, actions):
     mark = s.env.mock.mark()
     QtCore, QtWidgets = actions.import_qt('QtCore', 'QtWidgets')
 
-    def choose_genre():
-        dialog = QtWidgets.QApplication.activeModalWidget()
-        try:
-            for box in dialog.findChildren(QtWidgets.QCheckBox):
-                box.setChecked(box.text() in ('genre', 'Refresh only artist lookups'))
-        finally:
-            dialog.accept()
+    class CategoryDialog(QtWidgets.QDialog):
+        def showEvent(self, event):
+            super().showEvent(event)
+            # The offscreen platform may not assign an active modal widget.
+            # Drive the actual dialog only once Qt has shown its controls.
+            QtCore.QTimer.singleShot(0, self.choose_genre)
 
-    QtCore.QTimer.singleShot(0, choose_genre)
-    _trigger(s, one, actions, actions.RefreshSelectedLastFmTags)
+        def choose_genre(self):
+            try:
+                for box in self.findChildren(QtWidgets.QCheckBox):
+                    box.setChecked(box.text() in ('genre', 'Refresh only artist lookups'))
+            finally:
+                self.accept()
+
+    with patch.object(QtWidgets, 'QDialog', CategoryDialog):
+        _trigger(s, one, actions, actions.RefreshSelectedLastFmTags)
     requests = s.env.mock.since(mark)
     s.check(requests and all(r['method'] == 'artist.gettoptags' for r in requests),
             'artist refresh reuses cached track results')

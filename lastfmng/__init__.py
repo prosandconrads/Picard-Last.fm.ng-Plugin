@@ -61,7 +61,7 @@ string.
 from picard import log
 
 from . import settings
-from .actions import RefreshLastFmTags
+from .actions import RefreshLastFmTags, RefreshSelectedLastFmTags
 from .compat import IS_PICARD_V3 as _IS_PICARD_V3
 from .meta import (
     PLUGIN_API_VERSIONS,
@@ -75,6 +75,7 @@ from .meta import (
 )
 from .options import LastFMOptionsPage
 from .plugin import LastFMTagger
+from .refresh import load_standalone, remember_inputs
 from .script import func_set2
 
 __all__ = [
@@ -93,8 +94,17 @@ __all__ = [
 ]
 
 
-def _run_track_processor(album, metadata, track_node, release_node, api=None):
+def _run_track_processor(album, metadata, track_node, release_node, api=None, track=None):
     log.info('received track metadata trigger')
+    remember_inputs(metadata, 'track')
+    if getattr(album, 'id', None) == 'NATS':
+        # Picard 2 supplies only the container. A recording can occur more
+        # than once, so locate the specific track by its metadata object.
+        if track is None:
+            track = next((t for t in album.tracks if t.metadata is metadata), None)
+        if track is not None:
+            load_standalone(track, api)
+            return
     lfmws = LastFMTagger(album, metadata, release_node, load_tracks=False, api=api)
     lfmws.before_finalize.append(lfmws.process_track_tags)
 
@@ -104,6 +114,7 @@ def _run_track_processor(album, metadata, track_node, release_node, api=None):
 
 def _run_album_processor(album, metadata, release_node, api=None):
     log.info('received album metadata trigger')
+    remember_inputs(metadata, 'album')
     lfmws = LastFMTagger(album, metadata, release_node, load_tracks=True, api=api)
     lfmws.before_finalize.append(lfmws.process_album_tags)
 
@@ -112,7 +123,7 @@ def _run_album_processor(album, metadata, release_node, api=None):
     lfmws.request_all_artist_toptags()
 
 
-def track_metadata_processor(album, metadata, track_node, release_node):
+def track_metadata_processor(album, metadata, track_node, release_node=None):
     """
     Determine track metadata using track and artist last.fm tags (Picard 2.x).
     """
@@ -138,7 +149,8 @@ def _album_of(item):
 
 
 def _track_metadata_processor_v3(api, track, metadata, track_node, release_node=None):
-    _run_track_processor(_album_of(track), metadata, track_node, release_node, api=api)
+    _run_track_processor(_album_of(track), metadata, track_node, release_node,
+                         api=api, track=track)
 
 
 def _album_metadata_processor_v3(api, album, metadata, release_node):
@@ -171,11 +183,13 @@ def enable(api):
         api.register_script_function(func_set2, 'set2')
     if LastFMOptionsPage is not None and hasattr(api, 'register_options_page'):
         api.register_options_page(LastFMOptionsPage)
-    if RefreshLastFmTags is not None:
+    for action in (RefreshLastFmTags, RefreshSelectedLastFmTags):
+        if action is None:
+            continue
         if hasattr(api, 'register_album_action'):
-            api.register_album_action(RefreshLastFmTags)
+            api.register_album_action(action)
         if hasattr(api, 'register_track_action'):
-            api.register_track_action(RefreshLastFmTags)
+            api.register_track_action(action)
 
 
 def disable(api=None):
@@ -197,6 +211,7 @@ if not _IS_PICARD_V3:
         LastFMOptionsPage.__module__ = __name__
     if RefreshLastFmTags is not None:
         RefreshLastFmTags.__module__ = __name__
+        RefreshSelectedLastFmTags.__module__ = __name__
 
     register_track_metadata_processor(track_metadata_processor)
     register_album_metadata_processor(album_metadata_processor)
@@ -215,7 +230,8 @@ if not _IS_PICARD_V3:
                 register_album_action,
                 register_track_action,
             )
-            register_album_action(RefreshLastFmTags)
-            register_track_action(RefreshLastFmTags)
+            for action in (RefreshLastFmTags, RefreshSelectedLastFmTags):
+                register_album_action(action)
+                register_track_action(action)
         except ImportError:
             pass

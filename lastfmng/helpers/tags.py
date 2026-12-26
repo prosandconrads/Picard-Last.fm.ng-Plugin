@@ -70,6 +70,8 @@ def apply_tag_weight(*args):
     """
     rv = {}
     for tags, weight in args:
+        if weight <= 0:
+            continue
         for name, score in tags:
             rv[name] = rv.get(name, 0) + score * weight
     return sorted(rv.items(), key=lambda item: (-item[1], item[0]))

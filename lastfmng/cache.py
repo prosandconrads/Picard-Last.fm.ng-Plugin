@@ -34,15 +34,18 @@ class TagCache:
         disk_enabled=True,
         ttl_days=14,
         empty_ttl_days=0,
+        stale_days=0,
     ):
         self.max_size = max_size
         self.db_path = db_path
         self.disk_enabled = disk_enabled
         self.ttl_days = ttl_days
         self.empty_ttl_days = empty_ttl_days
+        # Optional grace period for positive results during an outage. Entries
+        # in this period can only be read through lookup(), never get().
+        self.stale_days = max(0, stale_days)
         self.memory = OrderedDict()
-        # when the empty results held in memory were stored
-        self._empty_since = {}
+        self._stored_at = {}
         self._initialized_db = None
         self._pruned = False
 
@@ -54,9 +57,11 @@ class TagCache:
             self.ttl_days = max(0, float(ttl_days))
         if empty_ttl_days is not None:
             self.empty_ttl_days = max(0, float(empty_ttl_days))
-        if db_path is not None:
+        if db_path is not None and db_path != self.db_path:
+            self.clear(clear_disk=False)
             self.db_path = db_path
             self._initialized_db = None
+            self._pruned = False
 
     def _get_db_path(self):
         return self.db_path or default_cache_db_path()
@@ -72,9 +77,12 @@ class TagCache:
             return min(ttl, empty_ttl) if ttl > 0 else empty_ttl
         return ttl
 
-    def _is_expired(self, is_empty, stored_at, now):
+    def _expiry(self, is_empty, stored_at, now):
+        """Return (expired, usable_as_fallback). Never reuse expired misses."""
         ttl = self._empty_ttl_seconds() if is_empty else self._ttl_seconds()
-        return ttl > 0 and (now - stored_at) > ttl
+        expired = ttl > 0 and now - stored_at > ttl
+        usable = expired and not is_empty and now - stored_at <= ttl + self.stale_days * 86400
+        return expired, usable
 
     @staticmethod
     def _serialize_key(key):
@@ -94,69 +102,70 @@ class TagCache:
     def _memory_set(self, key, value, stored_at=None):
         self.memory[key] = value
         self.memory.move_to_end(key)
-        if value:
-            self._empty_since.pop(key, None)
-        else:
-            self._empty_since[key] = time.time() if stored_at is None else stored_at
+        self._stored_at[key] = time.time() if stored_at is None else stored_at
         while len(self.memory) > self.max_size:
             evicted, _ = self.memory.popitem(last=False)
-            self._empty_since.pop(evicted, None)
+            self._stored_at.pop(evicted, None)
 
     def _memory_delete(self, key):
         self.memory.pop(key, None)
-        self._empty_since.pop(key, None)
+        self._stored_at.pop(key, None)
 
     def get(self, key):
+        value, stale = self.lookup(key)
+        return None if stale else value
+
+    def lookup(self, key):
+        """Return (tags or None, stale). Reading never extends the lifetime."""
+        now = time.time()
         if key in self.memory:
             value = self.memory[key]
-            stored_at = self._empty_since.get(key)
-            if value or stored_at is None or not self._is_expired(
-                True, stored_at, time.time()
-            ):
+            stored_at = self._stored_at.setdefault(key, now)
+            expired, stale = self._expiry(not value, stored_at, now)
+            if not expired or stale:
                 self.memory.move_to_end(key)
-                return value
-            # an empty result that is due for another try
+                return value, stale
             self._memory_delete(key)
 
         if not self.disk_enabled:
-            return None
+            return None, False
 
         try:
             import sqlite3
         except ImportError:
-            return None
+            return None, False
 
         db_path = self._get_db_path()
         if not os.path.exists(db_path):
-            return None
+            return None, False
 
         serialized = self._serialize_key(key)
-        now = time.time()
 
         try:
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                 self._ensure_table(conn, db_path)
                 row = conn.execute(
                     'SELECT tags_json, updated_at FROM tag_cache WHERE cache_key = ?',
                     (serialized,),
                 ).fetchone()
                 if row is None:
-                    return None
+                    return None, False
                 tags_json, updated_at = row
                 raw_tags = json.loads(tags_json)
-                if self._is_expired(not raw_tags, updated_at, now):
+                expired, stale = self._expiry(not raw_tags, updated_at, now)
+                if expired and not stale:
                     with conn:
                         conn.execute(
                             'DELETE FROM tag_cache WHERE cache_key = ?',
                             (serialized,),
                         )
-                    return None
+                    return None, False
                 tags = [(str(name), int(score)) for name, score in raw_tags]
                 self._memory_set(key, tags, stored_at=updated_at)
-                return tags
-        except (sqlite3.Error, ValueError, TypeError) as exc:
+                return tags, stale
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             log.warning('Failed to read tag cache %s: %s', db_path, exc)
-            return None
+            return None, False
 
     def set(self, key, value):
         tags = [(str(name), int(score)) for name, score in value]
@@ -173,7 +182,11 @@ class TagCache:
         db_path = self._get_db_path()
         parent = os.path.dirname(db_path)
         if parent:
-            os.makedirs(parent, exist_ok=True)
+            try:
+                os.makedirs(parent, exist_ok=True)
+            except OSError as exc:
+                log.warning('Failed to create tag cache directory %s: %s', parent, exc)
+                return
 
         if not self._pruned:
             # Expired rows are otherwise only removed when the same key is
@@ -185,7 +198,7 @@ class TagCache:
         payload = json.dumps(tags, ensure_ascii=False, separators=(',', ':'))
 
         try:
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                 with conn:
                     self._ensure_table(conn, db_path)
                     conn.execute(
@@ -214,7 +227,7 @@ class TagCache:
             return
 
         try:
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                 with conn:
                     self._ensure_table(conn, db_path)
                     conn.executemany(
@@ -242,14 +255,14 @@ class TagCache:
 
         now = time.time()
         try:
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                 with conn:
                     self._ensure_table(conn, db_path)
                     deleted = 0
                     if ttl_secs > 0:
                         deleted += conn.execute(
                             'DELETE FROM tag_cache WHERE updated_at < ?',
-                            (now - ttl_secs,),
+                            (now - ttl_secs - self.stale_days * 86400,),
                         ).rowcount
                     if empty_ttl_secs > 0:
                         deleted += conn.execute(
@@ -265,7 +278,7 @@ class TagCache:
     def clear(self, clear_disk=True):
         """Clear memory cache and optionally the SQLite disk cache."""
         self.memory.clear()
-        self._empty_since.clear()
+        self._stored_at.clear()
         if not clear_disk:
             return
 
@@ -279,7 +292,7 @@ class TagCache:
             return
 
         try:
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                 with conn:
                     self._ensure_table(conn, db_path)
                     conn.execute('DELETE FROM tag_cache')
@@ -295,7 +308,7 @@ class TagCache:
                 import sqlite3
                 db_path = self._get_db_path()
                 if os.path.exists(db_path):
-                    with closing(sqlite3.connect(db_path)) as conn:
+                    with closing(sqlite3.connect(db_path, timeout=0.05)) as conn:
                         self._ensure_table(conn, db_path)
                         row = conn.execute(
                             'SELECT COUNT(*) FROM tag_cache'

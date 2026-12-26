@@ -2,6 +2,9 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
 import itertools
+import json
+import math
+import re
 import time
 import traceback
 from urllib.parse import quote
@@ -15,6 +18,7 @@ from . import settings
 from .cache import TagCache
 from .compat import QtCore, QtNetwork
 from .helpers.artists import lookup_artists, name_candidates, plain_punctuation
+from .helpers.searchlists import ListSearchlist
 from .helpers.tags import apply_tag_weight, join_tags, strip_feat_artist
 from .mixins import CollectUnusedMixin, DebugMixin
 from .settings import translate_tag
@@ -34,12 +38,56 @@ TAG_CACHE = TagCache(
     disk_enabled=settings.CACHE_ENABLED,
     ttl_days=settings.CACHE_TTL_DAYS,
     empty_ttl_days=settings.CACHE_TTL_DAYS_EMPTY,
+    stale_days=30,
 )
 # Alias to the in-memory OrderedDict for backward compatibility
 CACHE = TAG_CACHE.memory
 
-# In-flight requests mapping canonical request key -> list of waiter callbacks
+# In-flight requests shared between albums, tracks and preview lookups.
 PENDING = {}
+MAX_CONCURRENT_REQUESTS = 8
+RETRY_DELAY_MS = 350
+RATE_LIMIT_SECONDS = 30
+_COOLDOWNS = {}
+_DIAGNOSTICS = {}
+
+
+class LookupResult(list):
+    """Raw tags with provenance. Errors never masquerade as a cached miss."""
+
+    def __init__(self, tags=(), source='network', error=None):
+        super().__init__(tags)
+        self.source = source
+        self.error = error
+
+
+def reset_diagnostics():
+    """Clear counters without changing the cache or the server's cooldown."""
+    _DIAGNOSTICS.update(network=0, cache=0, stale=0, offline=0, errors=0,
+                        retries=0, last_error='')
+
+
+reset_diagnostics()
+
+
+def _endpoint():
+    return settings.LASTFM_HOST, settings.LASTFM_PORT, settings.LASTFM_PATH
+
+
+def _cooldown(endpoint):
+    remaining = _COOLDOWNS.get(endpoint, 0) - time.monotonic()
+    if remaining <= 0:
+        _COOLDOWNS.pop(endpoint, None)
+        return 0
+    return math.ceil(remaining)
+
+
+def diagnostics_stats(reset=False):
+    """A snapshot safe for the options page. Never includes request parameters."""
+    stats = dict(_DIAGNOSTICS, pending=len(PENDING), cooldown_seconds=_cooldown(_endpoint()))
+    if reset:
+        reset_diagnostics()
+    return stats
 
 # Cache keys each loaded album was built from (album id -> set of keys), so
 # "Refresh Last.fm tags" can drop exactly those entries before reloading.
@@ -89,9 +137,14 @@ def _sync_cache_settings():
 settings.register_reload_listener(_sync_cache_settings)
 
 
-def make_cache_key(params):
+def make_cache_key(params, endpoint=None):
     """Build a deterministic, case-insensitive cache key for Last.fm query params."""
-    return tuple(
+    endpoint = endpoint or _endpoint()
+    # Keep existing keys for the public API, isolate custom hosts and ports.
+    prefix = ()
+    if endpoint != ('ws.audioscrobbler.com', 443, '/2.0/'):
+        prefix = (('endpoint', endpoint),)
+    return prefix + tuple(
         sorted(
             (k, v.strip().lower() if isinstance(v, str) else v)
             for k, v in params.items()
@@ -110,15 +163,13 @@ def _cache_set(key, value):
     TAG_CACHE.set(key, value)
 
 
-def _build_api_url():
-    scheme = 'https' if settings.LASTFM_PORT == 443 else 'http'
+def _build_api_url(endpoint=None):
+    host, port, path = endpoint or _endpoint()
+    scheme = 'https' if port == 443 else 'http'
     default_port = 443 if scheme == 'https' else 80
-    if settings.LASTFM_PORT == default_port:
-        return f'{scheme}://{settings.LASTFM_HOST}{settings.LASTFM_PATH}'
-    return (
-        f'{scheme}://{settings.LASTFM_HOST}:{settings.LASTFM_PORT}'
-        f'{settings.LASTFM_PATH}'
-    )
+    if port == default_port:
+        return f'{scheme}://{host}{path}'
+    return f'{scheme}://{host}:{port}{path}'
 
 
 def encode_query_value(value, double_decoded=False):
@@ -156,13 +207,39 @@ def _has_required_params(params):
     return all(str(params.get(key, '')).strip() for key in required)
 
 
-def _format_error_data(data):
+def _api_error(data):
+    """Read only the numeric code. Error bodies and URLs can contain API keys."""
     if hasattr(data, 'data'):
+        data = data.data()
+    if isinstance(data, (str, bytes, bytearray)):
         try:
-            return data.data()
-        except Exception:
-            pass
-    return data
+            data = json.loads(data)
+        except (ValueError, TypeError):
+            return None
+    code = None
+    if isinstance(data, dict):
+        code = data.get('error')
+    elif getattr(data, 'lfm', None):
+        lfm = data.lfm[0]
+        if (getattr(lfm, 'attribs', {}).get('status') == 'failed'
+                and getattr(lfm, 'error', None)):
+            code = getattr(lfm.error[0], 'attribs', {}).get('code')
+    try:
+        return int(code)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _http_status(response, error):
+    # On a failed HTTP request Qt passes a NetworkError, not the HTTP status.
+    if response is not None and hasattr(response, 'attribute'):
+        request = QtNetwork.QNetworkRequest
+        attribute = getattr(getattr(request, 'Attribute', request), 'HttpStatusCodeAttribute', None)
+        if attribute is not None:
+            status = response.attribute(attribute)
+            if isinstance(status, int):
+                return status
+    return getattr(error, 'value', error)
 
 
 def _get_existing_values(metadata, metatag):
@@ -217,28 +294,21 @@ def parse_toptags_response(data, response, error, cache_key=None):
     ``should_cache`` indicates whether the result may safely be stored in CACHE.
     """
     if error:
-        log.warning('error response (%s): %s', error, _format_error_data(data))
-        return [], False
-
+        # Picard may pass the JSON body as bytes on a non-2xx HTTP status.
+        return [], _api_error(data) in _PERMANENT_NOT_FOUND_ERRORS
     if isinstance(data, dict):
         if 'error' in data:
-            code = data.get('error')
-            message = data.get('message', '')
-            log.warning('api returned error: %s - %s', code, message)
-            if response is not None and hasattr(response, 'url'):
-                log.warning(str(response.url()))
-            return [], code in _PERMANENT_NOT_FOUND_ERRORS
+            return [], _api_error(data) in _PERMANENT_NOT_FOUND_ERRORS
 
         toptags = data.get('toptags')
         if not isinstance(toptags, dict):
-            log.warning("invalid JSON response: 'toptags' missing (%s)", cache_key)
             return [], False
 
         raw_tags = toptags.get('tag', [])
         if isinstance(raw_tags, dict):
             raw_tags = [raw_tags]
         elif not isinstance(raw_tags, list):
-            raw_tags = []
+            return [], False
 
         parsed = []
         for tag in raw_tags:
@@ -254,30 +324,20 @@ def parse_toptags_response(data, response, error, cache_key=None):
                 continue
             if name:
                 parsed.append((name, score))
-        return parsed, True
+        return parsed, bool(parsed) or not raw_tags
 
     # XML fallback (Picard XmlNode)
     lfm_nodes = getattr(data, 'lfm', None)
     if not lfm_nodes:
-        log.warning("invalid response: 'lfm' tag missing (%s)", cache_key)
         return [], False
 
     lfm = lfm_nodes[0]
     if getattr(lfm, 'attribs', {}).get('status') == 'failed':
-        error_nodes = getattr(lfm, 'error', None)
-        if error_nodes:
-            err = error_nodes[0]
-            code = getattr(err, 'attribs', {}).get('code')
-            log.warning('api returned error: %s - %s', code, getattr(err, 'text', ''))
-            if response is not None and hasattr(response, 'url'):
-                log.warning(str(response.url()))
-            return [], code in _PERMANENT_NOT_FOUND_ERRORS
-        log.warning('api returned unknown error (%s)', cache_key)
-        return [], False
+        return [], _api_error(data) in _PERMANENT_NOT_FOUND_ERRORS
 
     toptags_nodes = getattr(lfm, 'toptags', None)
     if not toptags_nodes:
-        return [], True
+        return [], False
 
     parsed = []
     for tag in getattr(toptags_nodes[0], 'tag', []):
@@ -288,166 +348,300 @@ def parse_toptags_response(data, response, error, cache_key=None):
             continue
         if name:
             parsed.append((name, score))
-    return parsed, True
+    return parsed, bool(parsed) or not getattr(toptags_nodes[0], 'tag', [])
 
 
-def _send_request(webservice, cache_key, params):
-    """
-    Queue an HTTP GET request through Picard's WebService.
-    Supports Picard 3 and Picard 2.9+ (`get_url`) and legacy
-    Picard 2.0-2.8 (`get`). Both take pre-encoded query arguments.
-    """
-    if webservice is None:
-        log.error('Picard webservice unavailable; cannot fetch %s', cache_key)
-        _fail_pending(cache_key)
-        return
+class _RequestLogFilter:
+    """Mask our query keys in Picard's own network log while requests run."""
+    _key = re.compile(r'([?&]api_key=)[^&#\s\'"]+', re.IGNORECASE)
 
-    request_params = encode_query_args(dict(params, format='json'))
-    handler = partial(_handle_network_response, cache_key)
-    cacheloadcontrol = PREFER_CACHE
-    if cache_key in FORCE_NETWORK:
-        FORCE_NETWORK.discard(cache_key)
-        cacheloadcontrol = ALWAYS_NETWORK
+    def __init__(self):
+        self.active = 0
 
+    def filter(self, record):
+        try:
+            message = record.getMessage()
+        except (TypeError, ValueError):
+            return True
+        if '.gettoptags' in message.lower() and 'api_key=' in message.lower():
+            record.msg = self._key.sub(r'\1[redacted]', message)
+            record.args = ()
+        return True
+
+    def protect(self, handler):
+        logger = getattr(log, 'main_logger', None)
+        if logger is None:
+            return handler, lambda: None
+        if self.active == 0:
+            logger.addFilter(self)
+        self.active += 1
+        released = False
+
+        def release():
+            nonlocal released
+            if not released:
+                released = True
+                self.active -= 1
+                if not self.active:
+                    logger.removeFilter(self)
+
+        def protected(*args, **kwargs):
+            try:
+                return handler(*args, **kwargs)
+            finally:
+                release()
+
+        return protected, release
+
+
+_network_log = _RequestLogFilter()
+
+
+def _send_request(webservice, endpoint, params, handler, force_network):
+    """Queue one HTTP GET using the API and host selected when the lookup began."""
+    query = encode_query_args(dict(params, format='json'))
+    handler, release = _network_log.protect(handler)
+    options = dict(
+        handler=handler, queryargs=query,
+        cacheloadcontrol=ALWAYS_NETWORK if force_network else PREFER_CACHE,
+        priority=True, parse_response_type='json',
+    )
+    _DIAGNOSTICS['network'] += 1
     try:
         if hasattr(webservice, 'get_url'):
-            webservice.get_url(
-                url=_build_api_url(),
-                handler=handler,
-                queryargs=request_params,
-                cacheloadcontrol=cacheloadcontrol,
-                priority=True,
-                parse_response_type='json',
-            )
+            webservice.get_url(url=_build_api_url(endpoint), **options)
         else:
-            webservice.get(
-                host=settings.LASTFM_HOST,
-                port=settings.LASTFM_PORT,
-                path=settings.LASTFM_PATH,
-                queryargs=request_params,
-                cacheloadcontrol=cacheloadcontrol,
-                priority=True,
-                handler=handler,
-                parse_response_type='json',
-            )
+            host, port, path = endpoint
+            webservice.get(host=host, port=port, path=path, **options)
     except Exception:
-        log.error(
-            'Failed to queue Last.fm request %s:\n%s',
-            cache_key,
-            traceback.format_exc(),
-        )
-        _fail_pending(cache_key)
+        release()
+        raise
 
 
-def _fail_pending(cache_key):
-    waiters = PENDING.pop(cache_key, [])
-    for waiter in waiters:
-        QtCore.QTimer.singleShot(0, partial(waiter, []))
+def _failure(endpoint, data, response, error):
+    """Return safe, user-facing text and whether a single retry is appropriate."""
+    code = _api_error(data)
+    status = _http_status(response, error)
+    if code == 29 or status == 429:
+        _COOLDOWNS[endpoint] = time.monotonic() + RATE_LIMIT_SECONDS
+        return 'Last.fm rate limit reached. Try again shortly.', False
+    if code in (10, 26):
+        return 'Last.fm rejected the API key. Check the key in Options.', False
+    if code is not None:
+        return f'Last.fm API error {code}.', code in (8, 11, 16)
+    if error:
+        # Qt connection errors, HTTP request timeout and server errors.
+        retry = status in (1, 2, 3, 4, 7, 8, 99, 408, 500, 502, 503, 504)
+        return 'Could not reach Last.fm.', retry
+    return 'Invalid response from Last.fm.', False
 
 
-def _handle_network_response(cache_key, data, response, error):
-    tags = []
-    try:
-        tags, should_cache = parse_toptags_response(data, response, error, cache_key)
-        if should_cache:
-            _cache_set(cache_key, tags)
-            log.debug('cached %s (%d tags)', cache_key, len(tags))
-    except Exception:
-        log.error(
-            'Unexpected error handling Last.fm response %s:\n%s',
-            cache_key,
-            traceback.format_exc(),
-        )
-    finally:
-        waiters = PENDING.pop(cache_key, [])
-        for waiter in waiters:
+def _record_error(message):
+    _DIAGNOSTICS['errors'] += 1
+    _DIAGNOSTICS['last_error'] = message
+    log.warning('Last.fm.ng: %s', message)
+
+
+def _unavailable(message, fallback, source):
+    if fallback:
+        _DIAGNOSTICS['stale'] += 1
+        return LookupResult(fallback, source='stale', error=message)
+    return LookupResult(source=source, error=message)
+
+
+class _Request:
+    """A single query shared across taggers, including its one possible retry."""
+
+    def __init__(self, key, webservice, endpoint, params, callback, fallback, force_network):
+        self.key = key
+        self.webservice = webservice
+        self.endpoint = endpoint
+        self.params = params
+        self.waiters = [callback]
+        self.fallback = fallback
+        self.force_network = force_network
+        self.waiting = True
+        self.retried = False
+
+    def send(self):
+        if PENDING.get(self.key) is not self:
+            return
+        self.waiting = False
+        # A queued request or retry may have been overtaken by an offline
+        # switch or the response that triggered the rate-limit cooldown.
+        if settings.OFFLINE:
+            _DIAGNOSTICS['offline'] += 1
+            result = _unavailable('Offline mode is enabled.', self.fallback, 'offline')
+        elif _cooldown(self.endpoint):
+            result = _unavailable('Last.fm rate limit reached. Try again shortly.',
+                                  self.fallback, 'cooldown')
+        else:
             try:
-                waiter(tags)
+                _send_request(self.webservice, self.endpoint, self.params, self.received,
+                              self.force_network or self.retried)
+                return
             except Exception:
-                # A waiter only raises if finishing the album failed inside
-                # Picard. Log it and keep notifying the remaining waiters,
-                # which may belong to other albums.
-                log.error(
-                    'Problem finishing Last.fm request %s:\n%s',
-                    cache_key,
-                    traceback.format_exc(),
-                )
+                # WebService exceptions can contain the entire URL and key.
+                message = 'Could not queue the Last.fm request.'
+                _record_error(message)
+                result = _unavailable(message, self.fallback, 'network')
+        QtCore.QTimer.singleShot(0, partial(self.finish, result))
+
+    def received(self, data, response, error):
+        if PENDING.get(self.key) is not self:
+            return
+        try:
+            tags, valid = parse_toptags_response(data, response, error, self.key)
+            if not valid:
+                message, retry = _failure(self.endpoint, data, response, error)
+        except Exception:
+            valid = False
+            message, retry = 'Invalid response from Last.fm.', False
+        if valid:
+            try:
+                _cache_set(self.key, tags)
+            except Exception:
+                # Cache failures must never discard a good Last.fm response.
+                log.warning('Last.fm.ng: could not cache a response.')
+            self.finish(LookupResult(tags))
+            return
+        _record_error(message)
+        if retry and not self.retried and not settings.OFFLINE and not _cooldown(self.endpoint):
+            self.retried = True
+            _DIAGNOSTICS['retries'] += 1
+            QtCore.QTimer.singleShot(RETRY_DELAY_MS, self.send)
+            return
+        self.finish(_unavailable(message, self.fallback, 'network'))
+
+    def finish(self, result):
+        if PENDING.get(self.key) is not self:
+            return
+        del PENDING[self.key]
+        # Keep Picard's network queue short. Once a 429 arrives, pending
+        # queries can immediately use cached answers without more HTTP calls.
+        next_request = next((item for item in PENDING.values() if item.waiting), None)
+        if next_request is not None:
+            next_request.send()
+        for waiter in self.waiters:
+            try:
+                waiter(result)
+            except Exception:
+                log.error('Problem finishing Last.fm request:\n%s', traceback.format_exc())
 
 
-def fetch_toptags(webservice, params, callback):
-    """
-    Get the raw toptags for one Last.fm query: from the cache, by joining a
-    request that is already on its way, or by sending a new request.
-
-    ``callback(tags)`` is always called later from the event loop, never
-    before this function returns. Returns the cache key of the query (or
-    ``None`` if the query is incomplete and was not looked up at all).
-    """
+def fetch_toptags(webservice, params, callback, force_network=False, cache_only=False,
+                  _endpoint_snapshot=None, _offline=False):
+    """Deliver a LookupResult asynchronously. Return the key used, if any."""
     if not _has_required_params(params):
-        log.debug('skipping empty request: %s', params.get('method'))
-        QtCore.QTimer.singleShot(0, partial(callback, []))
+        QtCore.QTimer.singleShot(0, partial(callback, LookupResult(source='skipped')))
         return None
 
-    cache_key = make_cache_key(params)
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        log.debug('cached %s', cache_key)
-        QtCore.QTimer.singleShot(0, partial(callback, cached))
-        return cache_key
+    endpoint = _endpoint_snapshot or _endpoint()
+    key = make_cache_key(params, endpoint)
+    offline = _offline or settings.OFFLINE
+    force_network = force_network or key in FORCE_NETWORK
+    if not cache_only and not offline and key in PENDING:
+        request = PENDING[key]
+        request.force_network |= force_network
+        request.waiters.append(callback)
+        return key
+    TAG_CACHE.max_size = MAX_CACHE_SIZE
+    cached, stale = TAG_CACHE.lookup(key)
+    if cached is not None and not stale and (cache_only or offline or not force_network):
+        _DIAGNOSTICS['cache'] += 1
+        result = LookupResult(cached, source='cache')
+    elif cache_only:
+        # An artist-only refresh can reuse track or album evidence, but does
+        # not need those lookups to succeed or to wait for in-flight requests.
+        result = LookupResult(source='skipped')
+    elif offline:
+        _DIAGNOSTICS['offline'] += 1
+        result = _unavailable('Offline mode: no fresh cached answer.', cached, 'offline')
+    elif _cooldown(endpoint):
+        result = _unavailable('Last.fm rate limit reached. Try again shortly.', cached, 'cooldown')
+    else:
+        FORCE_NETWORK.discard(key)
+        request = _Request(key, webservice, endpoint, params, callback, cached, force_network or stale)
+        PENDING[key] = request
+        if len(PENDING) <= MAX_CONCURRENT_REQUESTS:
+            request.send()
+        return key
+    QtCore.QTimer.singleShot(0, partial(callback, result))
+    return key
 
-    if cache_key in PENDING:
-        log.debug('pending %s', cache_key)
-        PENDING[cache_key].append(callback)
-        return cache_key
 
-    log.debug('request %s', cache_key)
-    PENDING[cache_key] = [callback]
-    _send_request(webservice, cache_key, params)
-    return cache_key
-
-
-def lookup_toptags(webservice, candidates, callback, on_key=None):
-    """
-    Ask Last.fm for each of the ``candidates`` (query parameter dicts) in
-    turn until one of them has tags, then call ``callback(tags)`` once.
-
-    A later candidate is only asked for when the ones before it came back
-    empty: an artist by MusicBrainz ID and then by name, or a track under the
-    full artist credit and then under the first credited artist.
-    """
+def lookup_toptags(webservice, candidates, callback, on_key=None, force_network=False,
+                   cache_only=False):
+    """Try an alternative only for an honest miss or another local, offline lookup."""
+    endpoint = _endpoint()
+    offline = settings.OFFLINE
     usable = []
     seen = set()
     for params in candidates:
         if not _has_required_params(params):
             continue
-        key = make_cache_key(params)
+        key = make_cache_key(params, endpoint)
         if key not in seen:
             seen.add(key)
             usable.append(params)
 
     if not usable:
-        QtCore.QTimer.singleShot(0, partial(callback, []))
+        QtCore.QTimer.singleShot(0, partial(callback, LookupResult(source='skipped')))
         return
 
-    def step(index):
+    def step(index, previous_error=None):
         def received(tags):
-            if tags or index + 1 >= len(usable):
+            if tags or (tags.error and tags.source != 'offline'):
                 callback(tags)
-                return
-            try:
-                step(index + 1)
-            except Exception:
-                log.error(
-                    'Problem continuing Last.fm lookup:\n%s',
-                    traceback.format_exc(),
-                )
-                callback([])
+            elif index + 1 >= len(usable):
+                callback(previous_error if previous_error is not None else tags)
+            else:
+                try:
+                    step(index + 1, tags if tags.error else previous_error)
+                except Exception:
+                    callback(LookupResult(error='Could not continue the Last.fm lookup.'))
 
-        key = fetch_toptags(webservice, usable[index], received)
+        key = fetch_toptags(webservice, usable[index], received, force_network, cache_only,
+                            _endpoint_snapshot=endpoint, _offline=offline)
         if on_key is not None and key is not None:
             on_key(key)
 
     step(0)
+
+
+def test_api_key(api_key, callback, webservice=None):
+    """Check the supplied key directly with Last.fm, without using the tag cache."""
+    endpoint = _endpoint()
+    api_key = api_key.strip()
+
+    def received(data, response, error):
+        try:
+            _, valid = parse_toptags_response(data, response, error)
+            if valid and _api_error(data) is None:
+                message = None
+            else:
+                message, _ = _failure(endpoint, data, response, error)
+        except Exception:
+            message = 'Invalid response from Last.fm.'
+        if message:
+            _record_error(message)
+        callback(not message, message or 'Last.fm accepted the API key.')
+
+    if settings.OFFLINE:
+        reason = 'Turn off offline mode to test the API key.'
+    elif not api_key:
+        reason = 'Enter an API key first.'
+    elif _cooldown(endpoint):
+        reason = 'Last.fm rate limit reached. Try again shortly.'
+    else:
+        params = {'method': 'artist.gettoptags', 'artist': 'Cher', 'api_key': api_key}
+        try:
+            _send_request(webservice, endpoint, params, received, True)
+            return
+        except Exception:
+            reason = 'Could not queue the Last.fm request.'
+            _record_error(reason)
+    QtCore.QTimer.singleShot(0, partial(callback, False, reason))
 
 
 @contextmanager
@@ -484,6 +678,14 @@ def categorize(all_tags, scope):
     """
     result = {}
     report = []
+    # Values arriving through overflow or prepend don't have to match the
+    # destination's include list, but its exclusions still apply.
+    def allowed(category, candidates):
+        searchlist = category.searchlist
+        if searchlist is None:
+            searchlist = ListSearchlist(exclude=settings.GLOBAL_EXCLUDE + category.exclude)
+        return [(tag, score) for tag, score in candidates if not searchlist.is_excluded(tag)]
+
     for category in settings.CATEGORIES:
         # initialize empty list, unless exists because of an overflow
         result.setdefault(category.name, [])
@@ -536,29 +738,31 @@ def categorize(all_tags, scope):
             )
             result.setdefault(overflow_target, []).extend(overflow)
 
-        # if a prepend-category is configured copy the tags from that
-        # category in front of this one
-        # TODO this works only "downstream" eg from grouping to genre,
-        #  not the other way round
-        prepend_source = category.prepend
-        if prepend_source:
-            prepend_ = result.get(prepend_source, [])
-            log.info(
-                '%s: prepending from %s: %s',
-                category,
-                prepend_source,
-                ', '.join(f'{t} ({s})' for t, s in prepend_) or 'None'
-            )
-            result[category.name] = prepend_ + result[category.name]
+    # Resolve transfers after matching all categories, including sources
+    # that appear later in the configuration. Do not follow cycles.
+    by_name = {entry['name']: entry['category'] for entry in report if entry['enabled']}
 
-        # category is done; get metatag name for the category
+    def combined(category, visiting):
+        if category.name in visiting:
+            return []
+        values = result[category.name]
+        prepend_source = category.prepend
+        if prepend_source in by_name:
+            values = combined(by_name[prepend_source], visiting | {category.name}) + values
+        return allowed(category, values)
+
+    for entry in report:
+        if not entry['enabled']:
+            continue
+        category = entry['category']
+        values = combined(category, set())
         metatag = category.get_metatag(scope)
         entry['metatag'] = metatag
         log.debug('%s: metatag: %s', category, metatag)
         # the tags that make it into the value: unique, cut to the limit
         seen = set()
         limit = category.limit or None
-        for tag, score in result[category.name]:
+        for tag, score in values:
             if tag.lower() in seen:
                 continue
             if limit is not None and len(entry['used']) >= limit:
@@ -570,7 +774,7 @@ def categorize(all_tags, scope):
             log.debug('%s: no tag for scope %s', category, scope)
         else:
             entry['value'] = join_tags(
-                result[category.name],
+                values,
                 limit=category.limit,
                 separator=category.separator,
                 sort=category.sort,
@@ -591,6 +795,12 @@ class TaggerBase(DebugMixin, QtCore.QObject):
 
         # what the last process_*_tags() call did, for the options preview
         self.report = None
+        self.errors = []
+        self.origins = set()
+        self.only_categories = None
+        self.force_network = False
+        self.cache_only = False
+        self.record_history = False
 
         # load the tracks in this album locally only when needed (album processor)
         if load_tracks and release_node is not None:
@@ -704,15 +914,43 @@ class TaggerBase(DebugMixin, QtCore.QObject):
         determines and enforces score threshold, assigns result to metatags,
         optionally logs toptag statistics.
         """
+        from . import overrides, reports
+
         entries = categorize(all_tags, scope)
+        corrections = overrides.matching_rules(settings.OVERRIDES, scope, self.metadata)
         for entry in entries:
             category, metatag = entry['category'], entry['metatag']
             entry['from_album'] = False
+            entry['before'] = []
             entry['final'] = []
+            entry['override'] = False
+            entry['skipped'] = self.only_categories is not None and category.name not in self.only_categories
             if not entry['enabled'] or metatag is None:
                 continue
+            entry['before'] = _get_existing_values(self.metadata, metatag)
+            entry['final'] = entry['before']
+            if entry['skipped']:
+                continue
+            if category.mode == 'fill_empty' and entry['before']:
+                entry['preserved'] = True
+                continue
             value = entry['value']
-            if not value and scope == 'track':
+            if category.name in corrections:
+                # Explicit corrections bypass classification. Keep the spelling
+                # the user supplied, while respecting the target and write mode.
+                value = join_tags(
+                    [(tag, 1) for tag in corrections[category.name]],
+                    limit=category.limit, separator=category.separator,
+                    sort=category.sort, apply_titlecase=False,
+                )
+                entry['value'] = value
+                entry['override'] = True
+            elif self.errors and (entry['before'] or not value):
+                # Even partial failures can change the winner. Never replace
+                # existing values, or write Unknown based on missing evidence.
+                entry['preserved'] = True
+                continue
+            elif not value and scope == 'track':
                 fallback = self._album_fallback_value(category)
                 if fallback:
                     log.info('%s: no tags, using the album\'s: %s', category, fallback)
@@ -727,7 +965,11 @@ class TaggerBase(DebugMixin, QtCore.QObject):
             'categories': entries,
             'unmatched': settings.unmatched_tags(all_tags),
             'sources': {name: len(tags) for name, tags in self.toptags.items()},
+            'errors': list(self.errors),
+            'origins': sorted(self.origins),
         }
+        if self.record_history:
+            reports.record(self.metadata, self.report)
 
     def process_album_tags(self):
         """
@@ -793,6 +1035,7 @@ class LastFmMixin:
         # A detached tagger looks tags up without holding an album in its
         # loading state: used to preview the result in the options page.
         self.detached = detached
+        self.record_history = not detached
         self._webservice = webservice
 
         # Wraps every response handler; the preview uses it to apply settings
@@ -901,6 +1144,12 @@ class LastFmMixin:
         return None
 
     def _apply_toptags(self, tagtype, tags, scale=1):
+        source = getattr(tags, 'source', None)
+        if source:
+            self.origins.add(source)
+        error = getattr(tags, 'error', None)
+        if error and error not in self.errors:
+            self.errors.append(error)
         if not tags:
             return
         tags = normalize_toptags(tags)
@@ -936,15 +1185,24 @@ class LastFmMixin:
         """
         self._begin_request()
         done = self.finished(partial(self._apply_toptags, tagtype, scale=scale))
+        scope = 'track' if tagtype in ('artist', 'track') else 'album'
+        if settings.CONFIG[scope]['weight'][tagtype] <= 0:
+            QtCore.QTimer.singleShot(0, partial(done, []))
+            return
         try:
+            force = self.force_network
+            cache_only = self.cache_only
             lookup_toptags(
                 self._get_webservice(),
                 [params, *alternatives],
                 done,
                 on_key=self._remember_key,
+                force_network=force(params) if callable(force) else force,
+                cache_only=cache_only(params) if callable(cache_only) else cache_only,
             )
         except Exception:
-            log.error('Problem starting Last.fm lookup:\n%s', traceback.format_exc())
+            self.errors.append('Unable to start a Last.fm lookup.')
+            log.error('Problem starting Last.fm lookup for %s', tagtype)
             QtCore.QTimer.singleShot(0, partial(done, []))
 
     def finish_request(self):
@@ -992,6 +1250,7 @@ class LastFmMixin:
                     # Log instead of raising: these run as Qt callbacks, where
                     # an escaping exception reaches Picard's global exception
                     # handler.
+                    self.errors.append('Unable to process Last.fm data.')
                     log.error(
                         'Problem in handler:\n%s',
                         traceback.format_exc()

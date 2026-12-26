@@ -1,11 +1,11 @@
 uuid = "84d5f79d-07ab-4755-95f1-c62b2532c196"
 name = "Last.fm.ng"
 authors = ["Florian Demmer"]
-version = "2.0.5"
+version = "2.1.0"
 api = ["3.0"]
 license = "GPL-3.0-or-later"
 license_url = "https://opensource.org/licenses/GPL-3.0"
-homepage = "https://github.com/fdemmer/Picard-Last.fm.ng-Plugin"
+homepage = "https://github.com/prosandconrads/Picard-Last.fm.ng-Plugin"
 categories = ["metadata"]
 description = "Tag genre, grouping, mood and more from Last.fm tags, with INI-configurable categories, weighted album/track scoring and a persistent tag cache."
 long_description = """
@@ -21,8 +21,10 @@ city and decade.
 - Write modes per category: replace, append or fill only empty tags
 - Options page with a category editor, a preview that explains the result and
   a list of the Last.fm tags your categories miss
-- "Refresh Last.fm tags" in the context menu of albums and tracks
-- Persistent tag cache to speed up re-tagging
+- Refresh selected albums, tracks, artists or categories without an album reload
+- Offline mode, cached fallback and connection diagnostics
+- Artist and album overrides, before-and-after previews and CSV batch reports
+- Import, export and restore settings from the Advanced tab
 
 Settings are under Options > Plugins > Last.fm.ng. They are kept in Picard's
 configuration, so they survive updating and reinstalling the plugin.

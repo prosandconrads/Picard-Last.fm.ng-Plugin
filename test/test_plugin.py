@@ -796,15 +796,21 @@ class TestPluginWorkflowAndCaching(unittest.TestCase):
 
         # 3 HTTP calls: Track A, Artist X (deduped), Track B
         self.assertEqual(len(ws.calls), 3)
-        for _, kwargs in ws.calls:
+        meta1['grouping'] = 'Original'
+        for _, kwargs in list(ws.calls):
             kwargs['handler'](b'timeout', None, 504)
+        QtCore.QTimer.flush()
+        self.assertEqual(len(ws.calls), 6)
+        for _, kwargs in ws.calls[3:]:
+            kwargs['handler'](b'timeout', None, 504)
+        QtCore.QTimer.flush()
 
         self.assertEqual(len(plugin.PENDING), 0)
         self.assertEqual(len(plugin.CACHE), 0)
         self.assertEqual(album._requests, 0)
         self.assertEqual(album.finalized_count, 1)
-        self.assertEqual(meta1['grouping'], settings.DEFAULT_UNKNOWN)
-        self.assertEqual(meta2['grouping'], settings.DEFAULT_UNKNOWN)
+        self.assertEqual(meta1['grouping'], 'Original')
+        self.assertNotIn('grouping', meta2)
 
     def test_empty_params_do_not_make_http_requests(self):
         ws = _FakeWebService(use_get_url=True)
@@ -1311,8 +1317,9 @@ class TestPicardV3Support(unittest.TestCase):
         self.assertEqual(len(api.track_processors), 1)
         self.assertEqual(len(api.album_processors), 1)
         self.assertEqual(api.script_functions[0][1], 'set2')
-        self.assertEqual(api.album_actions, [actions.RefreshLastFmTags])
-        self.assertEqual(api.track_actions, [actions.RefreshLastFmTags])
+        expected = [actions.RefreshLastFmTags, actions.RefreshSelectedLastFmTags]
+        self.assertEqual(api.album_actions, expected)
+        self.assertEqual(api.track_actions, expected)
         self.assertIsNone(lastfmng.disable())
 
     def test_track_processor_receives_track_and_blocks_album(self):
@@ -1720,12 +1727,15 @@ class TestAlbumFallback(_WorkflowCase):
 
 
 class TestRefreshAction(_WorkflowCase):
-    def test_refresh_forgets_the_albums_lookups_and_reloads_it(self):
+    def test_track_refresh_bypasses_cache_and_preserves_edits(self):
         ws = _FakeWebService()
         meta = Metadata({'title': 'T', 'artist': 'A', 'tracknumber': '1'})
         album = _FakeAlbum(ws, meta)
         album.id = 'album-1'
-        album.tracks = []
+        album.metadata = Metadata({'album': 'Record', 'albumartist': 'A'})
+        track = types.SimpleNamespace(album=album, metadata=meta, files=[])
+        other_track = types.SimpleNamespace(album=album, metadata=Metadata({'title': 'Other'}))
+        album.tracks = [track, other_track]
         album.load = mock.Mock()
         other = _FakeAlbum(ws, meta)
         other.id = 'album-2'
@@ -1740,31 +1750,40 @@ class TestRefreshAction(_WorkflowCase):
         self.assertEqual(len(plugin.ALBUM_KEYS['album-1']), 2)
         self.assertTrue(all(kw['cacheloadcontrol'] == plugin.PREFER_CACHE for _, kw in ws.calls))
 
-        # a selected track stands for its album; an album is refreshed once
-        track = types.SimpleNamespace(album=album)
-        refreshed = actions.refresh_albums([track, album, other, object()])
-        self.assertEqual(refreshed, [album])
-        album.load.assert_called_once_with(priority=True, refresh=True)
-        other.load.assert_not_called()
-        self.assertEqual(len(plugin.CACHE), 0)
-
-        # the reload asks Last.fm again, around Picard's own network cache
+        # The album-key index may have evicted the album in a large library.
+        plugin.ALBUM_KEYS.clear()
         ws.calls.clear()
-        lastfmng.track_metadata_processor(album, meta, {}, None)
+        refreshed = actions.refresh_albums([track, track, other, object()])
+        self.assertEqual(refreshed, [album])
+        album.load.assert_not_called()
+        other.load.assert_not_called()
+        self.assertTrue(actions.is_refreshing(album))
         self.assertEqual(len(ws.calls), 2)
         self.assertTrue(
             all(kw['cacheloadcontrol'] == plugin.ALWAYS_NETWORK for _, kw in ws.calls))
         self.assertNotEqual(plugin.ALWAYS_NETWORK, plugin.PREFER_CACHE)
         self.assertEqual(plugin.FORCE_NETWORK, set())
+        meta['mood'] = 'Edited during refresh'
+        for _, kwargs in ws.calls:
+            kwargs['handler'](_toptags(('rock', 99), ('happy', 90)), None, 0)
+        QtCore.QTimer.flush()
+        self.assertFalse(actions.is_refreshing(album))
+        self.assertEqual(meta['grouping'], 'Rock')
+        self.assertEqual(meta['mood'], 'Edited during refresh')
+        self.assertEqual(other_track.metadata, {'title': 'Other'})
 
     def test_action_is_titled_for_both_picard_versions(self):
         self.assertEqual(actions.RefreshLastFmTags.NAME, 'Refresh Last.fm tags')
         self.assertEqual(actions.RefreshLastFmTags.TITLE, 'Refresh Last.fm tags')
         album = mock.Mock(id='a', tracks=[], can_refresh=True)
-        with mock.patch.object(plugin, 'forget_album', return_value=0) as forget:
+        with mock.patch.object(actions, 'refresh_albums') as refresh:
             actions.RefreshLastFmTags().callback([album])
-        forget.assert_called_once_with('a')
-        album.load.assert_called_once_with(priority=True, refresh=True)
+        refresh.assert_called_once_with([album], api=None)
+        album.load.assert_not_called()
+        with mock.patch.object(actions, '_select_categories', return_value=({'genre'}, True)), \
+                mock.patch.object(actions, 'refresh_albums') as refresh:
+            actions.RefreshSelectedLastFmTags().callback([album])
+        refresh.assert_called_once_with([album], only_categories={'genre'}, artist_only=True, api=None)
 
 
 class TestPreview(_WorkflowCase):

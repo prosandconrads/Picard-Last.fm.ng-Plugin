@@ -48,6 +48,7 @@ def build_config_updates(
     lookup_by_mbid=None,
     cache_ttl_days_empty=None,
     collect_unused=None,
+    offline=None,
 ):
     """Build a ``{section: {option: value}}`` dict for ``settings.save_user_config``."""
     updates = {
@@ -76,6 +77,8 @@ def build_config_updates(
         updates['global']['cache_ttl_days_empty'] = str(max(0, int(cache_ttl_days_empty)))
     if collect_unused is not None:
         updates['global']['collect_unused'] = str(bool(collect_unused))
+    if offline is not None:
+        updates['global']['offline'] = str(bool(offline))
     for cat_name, enabled in category_states.items():
         updates[f'category-{cat_name}'] = {'enabled': str(bool(enabled))}
     return updates
@@ -103,18 +106,26 @@ def format_tag_list(text):
     """
     seen = set()
     tags = []
-    for part in str(text or '').replace('\n', ',').split(','):
-        tag = ' '.join(part.split())
+    for part in settings._parse_csv(str(text or '').replace('\n', ',')):
+        tag = ' '.join(part.split()).replace(',', '\\,')
         if tag and tag.lower() not in seen:
             seen.add(tag.lower())
             tags.append(tag)
     return ', '.join(tags)
 
 
+def literal_tag_pattern(tag):
+    """A promoted Last.fm tag is a literal, even if it looks like a glob."""
+    tag = ' '.join(tag.split()).replace(',', '\\,')
+    if '*' in tag or '?' in tag:
+        return tag.replace('[', '[[]').replace('*', '[*]').replace('?', '[?]')
+    return tag
+
+
 def category_state(category):
     """The editable settings of a category, as shown in the category editor."""
     return {
-        'limit': int(category.limit or 0),
+        'limit': min(max(int(category.limit or 0), 0), 2147483647),
         'threshold': int(round(float(category.threshold or 0) * 100)),
         'mode': category.mode,
         'metatag_track': category.get_metatag('track') or '',
@@ -126,7 +137,7 @@ def category_state(category):
         'extra': format_tag_list(
             settings.get_config('searchlist-extra', category.name)
         ),
-        'exclude': format_tag_list(', '.join(category.exclude)),
+        'exclude': format_tag_list(category.category_config('exclude')),
         'regexp': category.regexp or '',
     }
 
@@ -204,7 +215,11 @@ def preview_rows(report):
             continue
 
         final = ', '.join(str(value) for value in entry.get('final') or [])
-        if entry.get('from_album'):
+        if entry.get('preserved'):
+            result = f'{final}  (kept existing value)' if final else '(left empty)'
+        elif entry.get('override'):
+            result = f'{final}  (override)'
+        elif entry.get('from_album'):
             result = f'{final}  (no tags of its own: taken from the album)'
         elif not entry['used']:
             result = '(nothing found, left empty)'
@@ -220,6 +235,8 @@ def preview_rows(report):
             note = 'used'
             if tag not in matched:
                 note = 'used (moved here from another category)'
+            if entry.get('preserved') or entry.get('override'):
+                note = 'matched, not written'
             children.append((tag, share(score), note))
         for tag, score in entry['overflow']:
             if tag in used:
@@ -287,14 +304,6 @@ def _copy_metadata(source):
     return metadata
 
 
-def _clear_category_tags(metadata, scope):
-    """Remove what an earlier run wrote, so the preview starts from scratch."""
-    for category in settings.CATEGORIES:
-        metatag = category.get_metatag(scope)
-        if metatag and metatag in metadata:
-            del metadata[metatag]
-
-
 if _BaseOptionsPage is not None and QtWidgets is not None:
     class LastFMOptionsPage(_BaseOptionsPage):
         NAME = 'lastfmng'
@@ -314,6 +323,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self._unused_ignore = set()
             self._unused_clear = False
             self._advanced_initial = ''
+            self._staged_ini = None
             self._preview_tagger = None
             self._preview_albums = []
             self._preview_tracks = []
@@ -331,6 +341,8 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self.tabs.addTab(self._build_unused_tab(), 'Unused tags')
             self.tabs.addTab(self._build_preview_tab(), 'Preview')
             self.tabs.addTab(self._build_advanced_tab(), 'Advanced')
+            from . import tools_ui
+            tools_ui.install(self)
 
         def _build_general_tab(self):
             tab = QtWidgets.QWidget(self)
@@ -390,6 +402,9 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self.cache_enabled_cb = QtWidgets.QCheckBox(
                 'Persist Last.fm tag cache to disk', cache_group
             )
+            self.offline_cb = QtWidgets.QCheckBox(
+                'Work offline using only cached Last.fm results', cache_group
+            )
             self.cache_ttl_spin = QtWidgets.QSpinBox(cache_group)
             self.cache_ttl_spin.setRange(0, 3650)
             self.cache_ttl_spin.setSuffix(' days')
@@ -412,6 +427,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             cache_btn_row.addStretch()
 
             cache_form.addRow(self.cache_enabled_cb)
+            cache_form.addRow(self.offline_cb)
             cache_form.addRow('Cache TTL:', self.cache_ttl_spin)
             cache_form.addRow(
                 'Retry items without tags after:', self.cache_empty_ttl_spin
@@ -421,11 +437,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
 
             # Categories
             cat_group = QtWidgets.QGroupBox('Enabled Categories', tab)
-            cat_grid = QtWidgets.QGridLayout(cat_group)
-            for idx, category in enumerate(settings.CATEGORIES):
-                cb = QtWidgets.QCheckBox(category.name, cat_group)
-                self._category_boxes[category.name] = cb
-                cat_grid.addWidget(cb, idx // 3, idx % 3)
+            self.cat_grid = QtWidgets.QGridLayout(cat_group)
             root.addWidget(cat_group)
             root.addStretch()
             return tab
@@ -437,7 +449,6 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             pick_row = QtWidgets.QHBoxLayout()
             pick_row.addWidget(QtWidgets.QLabel('Category:', tab))
             self.cat_combo = QtWidgets.QComboBox(tab)
-            self.cat_combo.addItems([category.name for category in settings.CATEGORIES])
             self.cat_combo.currentIndexChanged.connect(self._on_category_selected)
             pick_row.addWidget(self.cat_combo, 1)
             root.addLayout(pick_row)
@@ -596,7 +607,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             root.addLayout(row)
 
             self.preview_tree = QtWidgets.QTreeWidget(tab)
-            self.preview_tree.setHeaderLabels(['Category / tag', 'Score', 'Result'])
+            self.preview_tree.setHeaderLabels(['Category / tag', 'Score', 'After', 'Before'])
             self.preview_tree.setRootIsDecorated(True)
             header = self.preview_tree.header()
             fit = _enum(QtWidgets.QHeaderView, 'ResizeMode', 'ResizeToContents')
@@ -605,7 +616,10 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             header.setSectionResizeMode(
                 2, _enum(QtWidgets.QHeaderView, 'ResizeMode', 'Stretch')
             )
-            header.setStretchLastSection(True)
+            header.setSectionResizeMode(
+                3, _enum(QtWidgets.QHeaderView, 'ResizeMode', 'Stretch')
+            )
+            header.setStretchLastSection(False)
             root.addWidget(self.preview_tree, 1)
             return tab
 
@@ -636,6 +650,21 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             except (AttributeError, TypeError):
                 pass
             root.addWidget(self.advanced_edit, 1)
+
+            transfer = QtWidgets.QHBoxLayout()
+            self.import_btn = QtWidgets.QPushButton('Import settings…', tab)
+            self.import_btn.clicked.connect(self._on_import)
+            self.export_btn = QtWidgets.QPushButton('Export settings…', tab)
+            self.export_btn.clicked.connect(self._on_export)
+            self.restore_btn = QtWidgets.QPushButton('Restore previous settings', tab)
+            self.restore_btn.clicked.connect(self._on_restore)
+            self.restore_btn.setToolTip(
+                'Review the previous saved settings before accepting changes.'
+            )
+            for button in (self.import_btn, self.export_btn, self.restore_btn):
+                transfer.addWidget(button)
+            transfer.addStretch()
+            root.addLayout(transfer)
 
             # Config file utilities
             util_row = QtWidgets.QHBoxLayout()
@@ -730,6 +759,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
 
         def _on_reload_config(self):
             try:
+                settings.Overrides(user_text=settings.get_user_config_text())
                 settings.reload_config()
             except Exception as exc:
                 # e.g. a typo in config.ini; keep the previous settings active
@@ -758,12 +788,39 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 'regexp': self.cat_regexp_edit.text().strip(),
             }
 
+        def _refresh_categories(self):
+            names = [category.name for category in settings.CATEGORIES]
+            if list(self._category_boxes) == names:
+                return
+            current = self.cat_combo.currentText()
+            self.cat_combo.blockSignals(True)
+            self.cat_combo.clear()
+            self.cat_combo.addItems(names)
+            self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findText(current)))
+            self.cat_combo.blockSignals(False)
+            for box in self._category_boxes.values():
+                self.cat_grid.removeWidget(box)
+                box.hide()
+                box.deleteLater()
+            self._category_boxes.clear()
+            for index, name in enumerate(names):
+                box = QtWidgets.QCheckBox(name, self.cat_grid.parentWidget())
+                self._category_boxes[name] = box
+                self.cat_grid.addWidget(box, index // 3, index % 3)
+
+        @staticmethod
+        def _set_spin_value(spin, value, default_max):
+            # Keep larger legacy values intact, even on a page saved untouched.
+            value = min(max(int(value), 0), 2147483647)
+            spin.setMaximum(max(value, default_max))
+            spin.setValue(value)
+
         def _show_category(self, name):
             state = self._cat_state.get(name)
             if state is None:
                 return
             self._cat_shown = None   # do not store while the widgets change
-            self.cat_limit_spin.setValue(state['limit'])
+            self._set_spin_value(self.cat_limit_spin, state['limit'], 50)
             self.cat_threshold_spin.setValue(state['threshold'])
             idx = self.cat_mode_combo.findText(state['mode'])
             self.cat_mode_combo.setCurrentIndex(max(0, idx))
@@ -844,7 +901,8 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 return
             self._store_shown_category()
             state = self._cat_state[target]
-            state['extra'] = format_tag_list(', '.join([state['extra']] + tags))
+            additions = [literal_tag_pattern(tag) for tag in tags]
+            state['extra'] = format_tag_list(', '.join([state['extra']] + additions))
             if self._cat_shown == target:
                 self._show_category(target)
             self._unused_remove.update(tags)
@@ -947,9 +1005,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
         def _on_preview(self):
             self.preview_tree.clear()
             try:
-                overrides = settings.Overrides(
-                    self._collect_updates(), user_text=self._changed_advanced_text()
-                )
+                overrides = settings.Overrides(user_text=self._proposed_text())
             except Exception as exc:
                 self.preview_status_label.setText(f'These settings would not work: {exc}')
                 return
@@ -973,7 +1029,8 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self.preview_status_label.setText('Asking Last.fm\u2026')
 
             with overrides:
-                _clear_category_tags(metadata, scope)
+                # Work on the copy exactly as it is. Clearing tag values would
+                # make append and fill_empty behave like replace.
                 if scope == 'album':
                     tagger.before_finalize.append(tagger.process_album_tags)
                     tagger.before_finalize.append(lambda: self._show_preview(tagger))
@@ -1002,13 +1059,35 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             if not report:
                 self.preview_status_label.setText('The preview failed; see the log.')
                 return
+            before = {
+                entry['name']: ', '.join(map(str, entry.get('before') or []))
+                for entry in report['categories']
+            }
             for title, result, children in preview_rows(report):
-                item = QtWidgets.QTreeWidgetItem([title, '', result])
+                previous = before.get(title.split('  \u2192  ', 1)[0], '')
+                item = QtWidgets.QTreeWidgetItem([title, '', result, previous])
+                item.setToolTip(2, result)
+                item.setToolTip(3, previous)
                 for tag, score, note in children:
-                    item.addChild(QtWidgets.QTreeWidgetItem([tag, score, note]))
+                    child = QtWidgets.QTreeWidgetItem([tag, score, note])
+                    child.setToolTip(2, note)
+                    item.addChild(child)
                 self.preview_tree.addTopLevelItem(item)
                 item.setExpanded(bool(children) and not title.startswith('Tags without'))
             total = len(report['tags'])
+            errors = list(dict.fromkeys(report.get('errors') or []))
+            if errors:
+                error_item = QtWidgets.QTreeWidgetItem(['Lookup problems'])
+                for error in errors:
+                    child = QtWidgets.QTreeWidgetItem(['', '', error])
+                    child.setToolTip(2, error)
+                    error_item.addChild(child)
+                self.preview_tree.insertTopLevelItem(0, error_item)
+                error_item.setExpanded(True)
+                self.preview_status_label.setText(
+                    f'Incomplete results ({total} tags). {errors[0]}'
+                )
+                return
             self.preview_status_label.setText(
                 f'{total} different tags received. Scores are relative to the '
                 f'strongest tag.' if total else
@@ -1021,16 +1100,82 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
         def _changed_advanced_text(self):
             """The text of the Advanced tab if the user edited it, else None."""
             text = self.advanced_edit.toPlainText()
+            if self._staged_ini is not None and text == self._staged_ini[0]:
+                # Preserve the exact imported text on restore. QPlainTextEdit
+                # normalizes line endings, even when the user touched nothing.
+                return self._staged_ini[1]
             if text == self._advanced_initial:
                 return None
             if text and not text.endswith('\n'):
                 text += '\n'
             return text
 
+        def _proposed_text(self):
+            return settings.proposed_user_config(
+                self._collect_updates(), self._changed_advanced_text()
+            )
+
+        def _stage_settings(self, text):
+            """Show an imported or restored configuration without saving it."""
+            candidate = settings.Overrides(user_text=text)
+            if (self._changed_advanced_text() is not None or self._collect_updates()
+                    or self._unused_clear or self._unused_remove or self._unused_ignore):
+                yes = _enum(QtWidgets.QMessageBox, 'StandardButton', 'Yes')
+                no = _enum(QtWidgets.QMessageBox, 'StandardButton', 'No')
+                answer = QtWidgets.QMessageBox.question(
+                    self, 'Replace unsaved changes?',
+                    'Loading these settings will discard unsaved changes on all Last.fm.ng tabs.',
+                    yes | no, no,
+                )
+                if answer != yes:
+                    return
+            with candidate:
+                self.load()
+                self.advanced_edit.setPlainText(text)
+                self._staged_ini = self.advanced_edit.toPlainText(), text
+            self.advanced_location_label.setText(
+                'Review the settings and click OK to apply them. Cancel keeps the saved settings.'
+            )
+
+        def _on_import(self):
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, 'Import Last.fm.ng settings', '', 'INI files (*.ini *.bak);;All files (*)'
+            )
+            if path:
+                try:
+                    self._stage_settings(settings.import_user_config(path))
+                except Exception as exc:
+                    QtWidgets.QMessageBox.warning(self, 'Cannot import settings', str(exc))
+
+        def _on_export(self):
+            try:
+                text = self._proposed_text()
+                path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                    self, 'Export settings including any custom API key',
+                    'lastfmng.ini', 'INI files (*.ini);;All files (*)'
+                )
+                if path:
+                    settings.export_user_config(path, text)
+                    self.advanced_location_label.setText(f'Settings exported to {path}')
+            except Exception as exc:
+                QtWidgets.QMessageBox.warning(self, 'Cannot export settings', str(exc))
+
+        def _on_restore(self):
+            try:
+                text = settings.get_user_config_backup()
+                if text is None:
+                    raise ValueError('No previous settings are available.')
+                self._stage_settings(text)
+            except Exception as exc:
+                QtWidgets.QMessageBox.warning(self, 'Cannot restore settings', str(exc))
+
         # ------------------------------------------------------------------
         # load / check / save
         # ------------------------------------------------------------------
         def load(self):
+            self._is_loaded = False
+            self._cat_shown = None
+            self._refresh_categories()
             self.api_key_edit.setText(settings.LASTFM_KEY)
             self.split_artists_cb.setChecked(settings.ENABLE_SPLIT_ARTISTS)
             self.mbid_cb.setChecked(settings.ENABLE_MBID_LOOKUP)
@@ -1039,7 +1184,7 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 bool(settings.get_config('global', 'soundtrack_is_no_genre', 'boolean'))
             )
             self.default_unknown_edit.setText(settings.DEFAULT_UNKNOWN)
-            self.min_score_spin.setValue(settings.MIN_SCORE)
+            self._set_spin_value(self.min_score_spin, settings.MIN_SCORE, 100)
 
             default_mode = (
                 settings.get_config('category-defaults', 'mode') or 'replace'
@@ -1049,8 +1194,9 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 self.mode_combo.setCurrentIndex(idx)
 
             self.cache_enabled_cb.setChecked(settings.CACHE_ENABLED)
-            self.cache_ttl_spin.setValue(settings.CACHE_TTL_DAYS)
-            self.cache_empty_ttl_spin.setValue(settings.CACHE_TTL_DAYS_EMPTY)
+            self.offline_cb.setChecked(settings.OFFLINE)
+            self._set_spin_value(self.cache_ttl_spin, settings.CACHE_TTL_DAYS, 3650)
+            self._set_spin_value(self.cache_empty_ttl_spin, settings.CACHE_TTL_DAYS_EMPTY, 3650)
 
             by_name = {c.name: c.is_enabled for c in settings.CATEGORIES}
             for name, cb in self._category_boxes.items():
@@ -1058,7 +1204,6 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self._update_cache_status()
 
             # category editor
-            self._cat_shown = None
             self._cat_initial = {c.name: category_state(c) for c in settings.CATEGORIES}
             self._cat_state = {
                 name: dict(state) for name, state in self._cat_initial.items()
@@ -1080,9 +1225,14 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self._load_unused()
 
             # preview
+            self._preview_tagger = None
+            self.preview_btn.setEnabled(True)
+            self.preview_tree.clear()
+            self.preview_status_label.clear()
             self._load_preview_sources()
 
             # advanced
+            self._staged_ini = None
             self._advanced_initial = settings.get_user_config_text()
             self.advanced_edit.setPlainText(self._advanced_initial)
             # the editor normalises line ends: compare against what it holds
@@ -1090,11 +1240,18 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
             self.advanced_location_label.setText(
                 f'Saved in: {settings.user_store_description()}'
             )
+            try:
+                self.restore_btn.setEnabled(settings.get_user_config_backup() is not None)
+            except OSError as exc:
+                self.restore_btn.setEnabled(False)
+                self.advanced_location_label.setText(f'Cannot read backup: {exc}')
+            self._general_initial = self._general_values()
+            from . import tools_ui
+            tools_ui.load(self)
             self._is_loaded = True
 
-        def _collect_updates(self):
-            """What the tabs would change, as ``{section: {option: value}}``."""
-            general = build_config_updates(
+        def _general_values(self):
+            return build_config_updates(
                 lastfm_key=self.api_key_edit.text(),
                 ignore_feat_artists=self.ignore_feat_cb.isChecked(),
                 soundtrack_is_no_genre=self.soundtrack_cb.isChecked(),
@@ -1111,20 +1268,27 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 lookup_by_mbid=self.mbid_cb.isChecked(),
                 cache_ttl_days_empty=self.cache_empty_ttl_spin.value(),
                 collect_unused=self.collect_unused_cb.isChecked(),
+                offline=self.offline_cb.isChecked(),
             )
-            # Picard calls save() on every page whenever the dialog is
-            # accepted. Only write what the user actually changed, so an
-            # untouched page never creates or rewrites the settings.
-            return settings.changed_only(
-                merge_updates(general, self._category_updates())
-            )
+
+        def _collect_updates(self):
+            """Only widgets changed since load may override the Advanced draft."""
+            from . import tools_ui
+            general = {}
+            for section, fields in self._general_values().items():
+                initial = self._general_initial.get(section, {})
+                for key, value in fields.items():
+                    if initial.get(key) != value:
+                        general.setdefault(section, {})[key] = value
+            return merge_updates(general, self._category_updates(), tools_ui.updates(self))
 
         def check(self):
             if not self._is_loaded:
                 return
-            error = settings.check_user_config(
-                self._collect_updates(), user_text=self._changed_advanced_text()
-            )
+            updates, text = self._collect_updates(), self._changed_advanced_text()
+            if not updates and text is None:
+                return
+            error = settings.check_user_config(updates, user_text=text)
             if error and OptionsCheckError is not None:
                 raise OptionsCheckError(
                     'Last.fm.ng', f'These settings would not work:\n\n{error}'
@@ -1135,26 +1299,22 @@ if _BaseOptionsPage is not None and QtWidgets is not None:
                 return
             updates = self._collect_updates()
             text = self._changed_advanced_text()
+            if not updates and text is None:
+                self._apply_unused_changes()
+                return
             error = settings.check_user_config(updates, user_text=text)
             if error:
                 log.error('Not saving unusable Last.fm.ng settings: %s', error)
                 return
             try:
-                if text is not None:
-                    settings.set_user_config_text(text)
-                if updates:
-                    settings.save_user_config(updates)
+                settings.save_user_config(updates, user_text=text)
                 self._apply_unused_changes()
             except Exception as exc:
                 log.error('Failed to save Last.fm.ng configuration: %s', exc)
-                return
-            # the dialog may stay open (Picard 3 "Apply"): start from what is saved
-            self._cat_initial = {
-                name: dict(state) for name, state in self._cat_state.items()
-            }
-            self._advanced_initial = settings.get_user_config_text()
-            self.advanced_edit.setPlainText(self._advanced_initial)
-            self._advanced_initial = self.advanced_edit.toPlainText()
+                if OptionsCheckError is not None:
+                    raise OptionsCheckError('Last.fm.ng', f'Cannot save settings:\n\n{exc}') from exc
+                raise
+            self.load()
 else:
     LastFMOptionsPage = None
 

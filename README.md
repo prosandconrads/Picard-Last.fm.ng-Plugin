@@ -31,7 +31,9 @@ They were invaluable as a starting point.
  - Every credited artist is looked up on their own ("A & B" as A and as B), by MusicBrainz ID first and by name second; featured artists can be ignored
  - Tracks without tags of their own in a category get the album's
  - A category editor, a preview that explains where each tag ended up, and a list of the Last.fm tags your categories miss, all in the options page
- - "Refresh Last.fm tags" in the context menu of albums and tracks
+ - In-place refresh of albums, selected tracks, standalone recordings or just artist lookups
+ - Offline mode, connection diagnostics and automatic fallback to cached answers
+ - Artist and album overrides, a before-and-after preview, a batch report and settings backups
 
 Please see the "How it works" section for a better understanding on what
 the plugin does.
@@ -70,7 +72,7 @@ plugin (unless you tell Picard to remove the plugin's settings as well).
 
 ### Picard 2
 
-1. Download the latest release from the github [releases][0] page.
+1. Download [this fork's source archive][0].
 
 2. Extract the "lastfmng" directory in the archive to your user's plugin
    directory.
@@ -121,13 +123,30 @@ Everything can be set in Picard under **Options → Plugins → Last.fm.ng**:
 - **Unused tags**: the Last.fm tags that were found while tagging but are on
   no category's list, most used first. Select some and add them to a
   category, or ignore them for good. Collecting them is off by default.
-- **Preview**: pick a loaded album (or one of its tracks, or type an artist
-  and title) to see which tags it would get, including the changes you have
-  not saved yet. Every Last.fm tag is listed with its relative score and what
-  happened to it: used, too rare, over the limit, moved to another category,
-  or on no list at all.
-- **Advanced**: your settings as text, in the format of ``defaults.ini``, for
-  everything the other tabs do not offer.
+- **Preview** compares the current metadata with the proposed values, including
+  unsaved changes, overrides, album fallback and the selected write mode.
+  Select a loaded album or track, or enter a name and title to start with
+  blank metadata. Preview leaves the selected item unchanged.
+- **Overrides** lets you supply exact category values for an artist or album.
+- **Batch report** lists the latest 2,000 album and track results in this
+  session. Filter by artist, title, missing tags, lookup errors or low
+  confidence. **Export CSV** saves just the visible results. A low-confidence
+  flag means that a candidate outside the category limit scored at least 90%
+  as much as the last selected tag. The flag does not change any values.
+- **Diagnostics** tests the API key currently entered on General, shows request
+  and cache counts, and reports errors and rate-limit delays. The test makes
+  one real artist lookup when online.
+- **Advanced** lets you edit the INI text and import, export or restore
+  your configuration.
+
+### Backups and portability
+
+Saving changes keeps one previous copy in Picard's configuration on Picard 3
+or in `config.ini.bak` next to `config.ini` on Picard 2. Import and Restore
+load a draft across the tabs. Review it, then choose **OK** to save or
+**Cancel** to discard. Export saves your current overrides, including a
+custom API key if you entered one. Keep exported settings and backups private.
+The cache, ignored tags and batch history are separate from these settings.
 
 The options page only writes the settings you actually change and leaves the
 rest, including your comments, as it is. Settings that would not work (a
@@ -171,15 +190,50 @@ wildcards.
 
 **If you edit ``config.ini`` in an editor, save it in UTF-8 encoding!**
 
+### Artist and album overrides
+
+On **Overrides**, click **Add**, enter the artist credit and select a category.
+Enter one value per line. Leave Album blank to match an artist across albums.
+For a release-specific rule use the album artist and album title. That rule
+applies to the album and its tracks, taking priority over the artist rule
+for the same category. Matching ignores case and repeated spaces.
+
+Overrides bypass score and searchlist filtering and preserve the spelling you
+entered. Enabled categories, write modes, sorting, limits and separators still
+apply. Check the result on **Preview** before saving. The equivalent Advanced
+setting for a release looks like this.
+
+    [overrides]
+    rules = [{"artist":"Example Artist","album":"Example Album","category":"genre","tags":["Dream Pop","Shoegaze"]}]
+
 ### Refreshing tags
 
 Answers from Last.fm are cached for 14 days (``cache_ttl_days``); albums,
 tracks and artists Last.fm had no tags for are asked for again after one day
 (``cache_ttl_days_empty``), because new releases gain tags over time.
 
-To fetch the tags of an album again right away, select it (or some of its
-tracks) and choose **Refresh Last.fm tags** from the context menu, in the
-"Plugins" submenu. That drops what was cached for this album and reloads it.
+Select an album or individual tracks and choose **Plugins → Refresh Last.fm
+tags** from the context menu. Selecting an album includes all its tracks.
+Selecting tracks updates only those tracks. Refresh also works for standalone
+recordings. The plugin updates its own fields in place and leaves manual
+edits to linked files alone. Picard still controls saving files to disk.
+
+Choose **Refresh selected Last.fm tags…** to restrict which categories
+are written. **Refresh only artist lookups** requests fresh artist scores
+and reuses available cached album and track results.
+
+### Offline mode and service failures
+
+Turn on offline mode in **General** or set `offline = True` in `[global]`.
+The plugin then uses cached results without contacting Last.fm, including
+during manual refresh. The setting affects this plugin only.
+
+After a short-lived connection failure, the plugin retries once. A rate
+limit pauses new requests for 30 seconds. Positive cached answers can be used
+for up to 30 days after they expire when a fresh answer is unavailable.
+The preview and batch report flag incomplete results. An incomplete lookup
+keeps existing fields and leaves unmatched fields blank. A successful empty
+answer still follows your configured fallback rules.
 
 
 ### Naming rules
@@ -292,8 +346,8 @@ Data fetched from last.fm is cached to avoid redundant API requests.
 
 ### Step 2
 
-The plugin uses a fixed list of categories, think of them as _buckets_ where
-last.fm-tags are put into by "topic":
+The plugin sorts Last.fm tags into these built-in categories and any
+custom categories you define.
 
  - grouping
  - genre
@@ -326,9 +380,7 @@ For each category there is a section in the config file.
 To disable using a specific category set ``enabled`` to False. You will not
 get any data for that category/metatag then.
 
-If you set the ``limit`` to 1 and two "tags" have exactly the same popularity
-the result will be exactly one, which one however is not clearly defined!
-There is room for improvement here.
+When scores tie, alphabetical order breaks the tie before the limit is applied.
 
 Setting ``sort`` to True will sort the "tags" alphabetically *after* the ones
 with the highest popularity have been determined. Set this to False to keep
@@ -399,8 +451,8 @@ Weight parameters are the multipliers applied to the last.fm-tag's score.
     If you know a better example for an "album with unusual guest star" let
     me know ;)
 
-The weight parameters can be customized in the `[weights]` section of
-`config.ini` (see `defaults.ini` for the default values).
+Configure weights in `[weights]`. Set a source's weight to zero to skip
+its lookups and exclude it from that calculation.
 
 
 ### Step 4
@@ -436,9 +488,8 @@ Years and decades use a regular expression to find valid values. With decades,
 both "00s" and "2000s" are valid. This can be easily customized using the
 LFM_DECADE and LFM_YEAR variables.
 
-There is no "inter tag drop". The "minimum weight" is hardcoded to 1. So last.fm-tags
-with score 0 are ignored. Usually they would not appear in any of the search
-lists anyway.
+The minimum Last.fm score defaults to 1. Change `min_score` in `[global]`
+to adjust it.
 
 The "year" metatag is disabled for now.
 
@@ -478,4 +529,4 @@ wrong. If they do, please open an issue and maybe we can fix it.
 Motivational bitcoin welcome: bc1qe0hs8h7wv200la0tdymlj3rgh0yqe040p2v4c6
 
 
-[0]: https://github.com/fdemmer/Picard-Last.fm.ng-Plugin/releases
+[0]: https://github.com/prosandconrads/Picard-Last.fm.ng-Plugin/archive/refs/heads/master.zip

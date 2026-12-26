@@ -1,5 +1,7 @@
+import math
 import os
 import re
+import tempfile
 
 try:
     from configparser import (
@@ -80,17 +82,27 @@ class PicardConfigStore:
     on top of ``defaults.ini`` and any ``config.ini`` in the plugin folder.
     """
     OPTION = 'user_config'
+    BACKUP_OPTION = 'user_config_backup'
     description = "Picard's configuration"
 
     def __init__(self, section):
         self.section = section
         section.register_option(self.OPTION, '')
+        section.register_option(self.BACKUP_OPTION, '')
 
     def read(self):
         return self.section[self.OPTION] or ''
 
     def write(self, text):
         self.section[self.OPTION] = text
+
+    def read_backup(self):
+        value = self.section[self.BACKUP_OPTION]
+        # Prefix a marker to distinguish a backup of the defaults from no backup.
+        return value[1:] if value and value.startswith('1') else None
+
+    def write_backup(self, text):
+        self.section[self.BACKUP_OPTION] = '1' + text
 
 
 def set_user_store(store):
@@ -129,7 +141,11 @@ def load_config(filenames, user_text=None):
             cfg.read_string(text)
         elif text.strip():
             try:
-                cfg.read_string(text)
+                # ConfigParser retains a partially parsed file on failure.
+                # Never let that partial state override the working settings.
+                candidate = _with_updates(cfg, None)
+                candidate.read_string(text)
+                cfg = candidate
             except ConfigError as exc:
                 log.error('Ignoring invalid Last.fm.ng settings in %s: %s',
                           _USER_STORE.description, exc)
@@ -146,7 +162,7 @@ def load_config_file(filename, cfg=None):
         cfg = new_parser()
 
     try:
-        with open(full_path, encoding='utf-8') as fh:
+        with open(full_path, encoding='utf-8-sig') as fh:
             cfg.read_file(fh)
     except UnicodeDecodeError:
         log.warning('Configuration is not UTF-8 encoded, trying ISO-8859!')
@@ -174,7 +190,10 @@ def get_config(section, name, dtype=''):
 def _parse_csv(raw):
     if not raw:
         return []
-    return [item.strip() for item in raw.split(',') if item.strip()]
+    return [
+        item.strip().replace('\\,', ',')
+        for item in re.split(r'(?<!\\),', raw) if item.strip()
+    ]
 
 
 def parse_abbreviations(raw):
@@ -233,7 +252,8 @@ class Category:
 
     @property
     def threshold(self):
-        return self.category_config('threshold', 'float', 0.5)
+        value = self.category_config('threshold', 'float', 0.5)
+        return value if math.isfinite(value) and 0 <= value <= 1 else 0.5
 
     @property
     def limit(self):
@@ -434,6 +454,8 @@ ENABLE_COLLECT_UNUSED = False
 ENABLE_IGNORE_FEAT_ARTISTS = False
 ENABLE_SPLIT_ARTISTS = True
 ENABLE_MBID_LOOKUP = True
+OFFLINE = False
+OVERRIDES = []
 DEFAULT_UNKNOWN = 'Unknown'
 MIN_SCORE = 1
 GLOBAL_EXCLUDE = []
@@ -454,7 +476,7 @@ _STATE_NAMES = (
     'config',
     'LASTFM_HOST', 'LASTFM_PORT', 'LASTFM_KEY',
     'ENABLE_COLLECT_UNUSED', 'ENABLE_IGNORE_FEAT_ARTISTS',
-    'ENABLE_SPLIT_ARTISTS', 'ENABLE_MBID_LOOKUP',
+    'ENABLE_SPLIT_ARTISTS', 'ENABLE_MBID_LOOKUP', 'OFFLINE', 'OVERRIDES',
     'DEFAULT_UNKNOWN', 'MIN_SCORE', 'GLOBAL_EXCLUDE',
     'CACHE_ENABLED', 'CACHE_TTL_DAYS', 'CACHE_TTL_DAYS_EMPTY',
     'ABBREVIATIONS', 'DEBUG_STATS', 'DEBUG_STATS_TRACK', 'DEBUG_STATS_ALBUM',
@@ -500,6 +522,7 @@ def _activate(cfg, quiet=False):
     global LASTFM_HOST, LASTFM_PORT, LASTFM_KEY
     global ENABLE_COLLECT_UNUSED, ENABLE_IGNORE_FEAT_ARTISTS
     global ENABLE_SPLIT_ARTISTS, ENABLE_MBID_LOOKUP
+    global OFFLINE, OVERRIDES
     global DEFAULT_UNKNOWN, MIN_SCORE, GLOBAL_EXCLUDE
     global CACHE_ENABLED, CACHE_TTL_DAYS, CACHE_TTL_DAYS_EMPTY
     global ABBREVIATIONS, DEBUG_STATS, DEBUG_STATS_TRACK, DEBUG_STATS_ALBUM
@@ -517,6 +540,12 @@ def _activate(cfg, quiet=False):
     print_stats = cfg.getboolean('global', 'print_tag_stats')
     print_stats_track = cfg.getboolean('global', 'print_tag_stats_track')
     print_stats_album = cfg.getboolean('global', 'print_tag_stats_album')
+    rules = cfg.get('overrides', 'rules', fallback='').strip()
+    if rules:
+        from . import overrides
+        OVERRIDES = overrides.parse_rules(rules)
+    else:
+        OVERRIDES = []
 
     config = cfg
     LASTFM_HOST, LASTFM_PORT, LASTFM_KEY = host, port, key
@@ -529,6 +558,7 @@ def _activate(cfg, quiet=False):
     info('ignore_feat_artists: %s', ENABLE_IGNORE_FEAT_ARTISTS)
     ENABLE_SPLIT_ARTISTS = _get_bool_with_fallback('global', 'split_artist_credits', True)
     ENABLE_MBID_LOOKUP = _get_bool_with_fallback('global', 'lookup_by_mbid', True)
+    OFFLINE = _get_bool_with_fallback('global', 'offline', False)
     DEFAULT_UNKNOWN = default_unknown
     info('default_unknown: %s', DEFAULT_UNKNOWN)
     MIN_SCORE = max(0, _get_int_with_fallback('global', 'min_score', 1))
@@ -569,6 +599,49 @@ def _activate(cfg, quiet=False):
     ]))
 
 
+def _validate_options(cfg):
+    """Validate explicit user edits before a write or a preview."""
+    for section in cfg.sections():
+        category = section.startswith('category-')
+        if section == 'global':
+            booleans = (
+                'soundtrack_is_no_genre', 'ignore_feat_artists', 'split_artist_credits',
+                'lookup_by_mbid', 'cache_enabled', 'offline', 'collect_unused',
+                'print_tag_stats', 'print_tag_stats_album', 'print_tag_stats_track',
+            )
+            numbers = ('min_score', 'cache_ttl_days', 'cache_ttl_days_empty', 'lastfm_port')
+        elif category:
+            booleans = ('enabled', 'sort', 'titlecase', 'album_fallback')
+            numbers = ('limit', 'threshold')
+            if cfg.get(section, 'mode', fallback='replace').strip().lower() not in VALID_TAG_MODES:
+                raise ValueError(f'[{section}] mode must be one of {", ".join(VALID_TAG_MODES)}')
+        elif section == 'weights':
+            booleans = ()
+            numbers = ('album', 'album_artists', 'album_tracks', 'track_artist', 'track')
+        else:
+            continue
+        for option in booleans:
+            try:
+                cfg.getboolean(section, option, fallback=None)
+            except ValueError as exc:
+                raise ValueError(f'[{section}] {option} must be true or false') from exc
+        for option in numbers:
+            raw = cfg.get(section, option, fallback=None)
+            if raw is None:
+                continue
+            lower, upper = 0, 2147483647  # QSpinBox takes a signed int.
+            if option == 'lastfm_port':
+                lower, upper = 1, 65535
+            elif option == 'threshold':
+                upper = 1
+            try:
+                number = float(raw) if option == 'threshold' else int(raw)
+            except ValueError as exc:
+                raise ValueError(f'[{section}] {option} has an invalid number {raw!r}') from exc
+            if not lower <= number <= upper:
+                raise ValueError(f'[{section}] {option} must be between {lower} and {upper}')
+
+
 def _with_updates(cfg, updates):
     """A copy of ``cfg`` with ``{section: {option: value}}`` applied."""
     copy = new_parser()
@@ -599,7 +672,10 @@ class Overrides:
             base = config
             if user_text is not None:
                 base = load_config(config_files, user_text=user_text)
-            _activate(_with_updates(base, updates), quiet=True)
+            proposal = _with_updates(base, updates)
+            if user_text is not None:
+                _validate_options(proposal)
+            _activate(proposal, quiet=True)
             self._state = _snapshot()
         finally:
             _restore(saved)
@@ -615,8 +691,8 @@ class Overrides:
         return False
 
 
-_SECTION_RE = re.compile(r'^\s*\[([^\]]+)\]\s*$')
-_OPTION_RE = re.compile(r'^([^\s#;\[][^=:]*?)\s*[=:]')
+_SECTION_RE = re.compile(r'^\s*\[([^\]]+)\]')
+_OPTION_RE = re.compile(r'^([ \t]*)([^\s#;\[][^=:]*?)\s*[=:]')
 
 
 def update_ini_text(text, updates):
@@ -641,6 +717,7 @@ def update_ini_text(text, updates):
     }
     out = []
     current = None
+    option_indent = None
     skip_continuation = False
 
     def flush(section):
@@ -658,26 +735,36 @@ def update_ini_text(text, updates):
         out.extend(reversed(tail))
 
     for line in text.splitlines(keepends=True):
-        if skip_continuation:
-            # drop the continuation lines of a multi-line value just replaced
-            if line[:1] in (' ', '\t') and line.strip():
-                continue
-            skip_continuation = False
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(('#', ';')):
+            out.append(line)
+            continue
+        # ConfigParser accepts indented keys. Only a deeper indentation
+        # continues the preceding value, even when that value contains '='.
+        if option_indent is not None and len(line) - len(stripped) > option_indent:
+            if not skip_continuation:
+                out.append(line)
+            continue
+        skip_continuation = False
 
         section_match = _SECTION_RE.match(line)
         if section_match:
             flush(current)
             current = section_match.group(1).strip()
+            option_indent = None
             out.append(line)
             continue
 
         option_match = _OPTION_RE.match(line)
-        if option_match and current in pending:
-            key = option_match.group(1).strip().lower()
-            if key in pending[current]:
+        if option_match:
+            indent, original_key = option_match.groups()
+            option_indent = len(indent)
+            key = original_key.strip().lower()
+            if current in pending and key in pending[current]:
                 _, value = pending[current].pop(key)
                 ending = line[len(line.rstrip('\r\n')):] or newline
-                out.append(f'{option_match.group(1).strip()} = {value}{ending}')
+                value = value.replace(newline, newline + indent)
+                out.append(f'{indent}{original_key.strip()} = {value}{ending}')
                 skip_continuation = True
                 continue
         out.append(line)
@@ -738,7 +825,10 @@ def changed_only(updates):
 def _read_text(path):
     try:
         with open(path, encoding='utf-8', newline='') as fh:
-            return fh.read(), 'utf-8'
+            text = fh.read()
+            if text.startswith('\ufeff'):
+                return text[1:], 'utf-8-sig'
+            return text, 'utf-8'
     except UnicodeDecodeError:
         with open(path, encoding='latin_1', newline='') as fh:
             return fh.read(), 'latin_1'
@@ -754,6 +844,24 @@ def get_user_config_text():
     return _read_text(path)[0]
 
 
+def _atomic_write(path, text, encoding='utf-8'):
+    """Flush a complete sibling file before replacing a working configuration."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    temporary = tempfile.NamedTemporaryFile(
+        mode='w', dir=parent, prefix='.lastfmng-', encoding=encoding, newline='', delete=False
+    )
+    try:
+        with temporary:
+            temporary.write(text)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary.name, path)
+    finally:
+        if os.path.exists(temporary.name):
+            os.unlink(temporary.name)
+
+
 def _write_user_config_text(text, path=None):
     if path is None and _USER_STORE is not None:
         _USER_STORE.write(text)
@@ -766,18 +874,47 @@ def _write_user_config_text(text, path=None):
             text.encode(encoding)
         except UnicodeEncodeError:
             encoding = 'utf-8'
-    parent = os.path.dirname(user_path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(user_path, 'w', encoding=encoding, newline='') as fh:
-        fh.write(text)
+    _atomic_write(user_path, text, encoding)
+
+
+def get_user_config_backup():
+    """Return the preceding saved configuration, including an empty one."""
+    if _USER_STORE is not None:
+        return _USER_STORE.read_backup()
+    path = get_user_config_path() + '.bak'
+    return _read_text(path)[0] if os.path.exists(path) else None
+
+
+def import_user_config(path):
+    """Read and validate a candidate for the editor, without applying it."""
+    text = _read_text(path)[0]
+    Overrides(user_text=text)
+    return text
+
+
+def export_user_config(path, text):
+    """Export user overrides only. Never overwrite the live configuration."""
+    protected = (
+        [os.path.join(get_config_dir(), name) for name in config_files]
+        + [get_user_config_path(), get_user_config_path() + '.bak']
+    )
+    if os.path.normcase(os.path.realpath(path)) in {
+        os.path.normcase(os.path.realpath(p)) for p in protected
+    }:
+        raise ValueError('Choose a file outside the active configuration files.')
+    Overrides(user_text=text)
+    _atomic_write(path, text)
+
+
+def proposed_user_config(updates=None, user_text=None):
+    """Serialize the complete proposal once for validation, preview or saving."""
+    text = get_user_config_text() if user_text is None else user_text
+    return update_ini_text(text, updates) if updates else text
 
 
 def set_user_config_text(text):
     """Replace the user's own settings with ``text`` and reload."""
-    if text != get_user_config_text():
-        _write_user_config_text(text)
-    reload_config()
+    save_user_config({}, user_text=text)
 
 
 def check_user_config(updates=None, user_text=None):
@@ -788,16 +925,13 @@ def check_user_config(updates=None, user_text=None):
     saved, ``updates`` the single options that would be written on top.
     """
     try:
-        if user_text is not None and updates:
-            user_text = update_ini_text(user_text, updates)
-            updates = None
-        Overrides(updates, user_text=user_text)
+        Overrides(user_text=proposed_user_config(updates, user_text))
     except Exception as exc:
         return str(exc).strip() or exc.__class__.__name__
     return None
 
 
-def save_user_config(updates, path=None):
+def save_user_config(updates, path=None, user_text=None):
     """
     Persist a dict of ``{section: {option: value}}`` into the user's settings
     (``config.ini``, or Picard's configuration on Picard 3) and immediately
@@ -811,12 +945,25 @@ def save_user_config(updates, path=None):
     else:
         text = _read_text(path)[0] if os.path.exists(path) else ''
 
-    new_text = update_ini_text(text, updates)
-    if new_text != text:
-        _write_user_config_text(new_text, path)
-
+    new_text = proposed_user_config(updates, text if user_text is None else user_text)
+    if new_text == text:
+        if path is None:
+            reload_config()
+        return
+    # Validate the actual bytes' interpretation, including widget edits on
+    # top of Advanced. Neither an invalid draft nor a half-merge is saved.
+    Overrides(user_text=new_text)
+    if path is None and _USER_STORE is not None:
+        _USER_STORE.write_backup(text)
+    else:
+        _atomic_write(os.fspath(path or get_user_config_path()) + '.bak', text)
+    _write_user_config_text(new_text, path)
     if path is None:
-        reload_config()
+        try:
+            reload_config()
+        except Exception:
+            _write_user_config_text(text)
+            raise
 
 
 def translate_tag(name):
@@ -840,4 +987,9 @@ def translate_tag(name):
     return current
 
 
-reload_config()
+try:
+    reload_config()
+except (ConfigError, ValueError, re.error) as exc:
+    # An external edit must not prevent loading the page that can repair it.
+    log.error('Cannot load Last.fm.ng settings, using defaults: %s', exc)
+    reload_config(['defaults.ini'])

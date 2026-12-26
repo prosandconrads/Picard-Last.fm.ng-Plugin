@@ -40,7 +40,9 @@ def export_plugin(destination):
     package = os.path.join(destination, 'lastfmng')
     shutil.copytree(
         os.path.join(REPO, 'lastfmng'), package,
-        ignore=shutil.ignore_patterns('__pycache__', 'config.ini', 'lastfm.ini', '*.db'),
+        ignore=shutil.ignore_patterns(
+            '__pycache__', 'config.ini', 'config.ini.bak', 'lastfm.ini', '*.db', '.lastfmng-*'
+        ),
     )
     return package
 
@@ -100,6 +102,8 @@ class Scenario:
             self.settings_round_trip,
             self.load_albums,
             self.cache_and_refresh,
+            self.tools_and_failures,
+            self.safe_refresh,
             self.editor_and_preview,
             self.unused_tags,
         )
@@ -117,6 +121,14 @@ class Scenario:
             print('  Re-record the fixtures with --record if these lookups are intended.')
             self.problems.append('fixture misses')
         return self.problems
+
+    def tools_and_failures(self):
+        import tools_checks
+        tools_checks.run(self)
+
+    def safe_refresh(self):
+        import refresh_checks
+        refresh_checks.run(self)
 
     # -- helpers -----------------------------------------------------------
     def page(self):
@@ -397,9 +409,14 @@ class Scenario:
         ][0]
         action = action_class()
         mark = mock.mark()
-        action.callback([album.tracks[0]])   # a track stands for its album
-        self.check(not album.loaded, '"Refresh Last.fm tags" reloads the album')
-        self.check(self.env.pump(lambda: album.loaded, 120), 'the album finishes loading again')
+        actions = self.env.plugin_module('actions')
+        original_tracks = list(album.tracks)
+        action.callback([album])
+        self.check(album.loaded, 'refresh leaves the album loaded')
+        self.check(self.env.pump(lambda: not actions.is_refreshing(album), 120),
+                   'the in-place refresh finishes')
+        self.check(all(a is b for a, b in zip(original_tracks, album.tracks)),
+                   'refresh preserves the original track objects')
         self.check(
             len(mock.since(mark)) > 10, 'the refresh asks Last.fm again',
             f'{len(mock.since(mark))} requests',

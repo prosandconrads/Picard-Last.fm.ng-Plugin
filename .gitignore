@@ -96,3 +96,7 @@ pip-selfcheck.json
 
 # local configuration
 config.ini
+config.ini.bak
+lastfm.ini
+lastfmng/*.db
+lastfmng/.lastfmng-*
